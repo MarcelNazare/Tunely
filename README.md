@@ -200,6 +200,9 @@ pip install gunicorn
 gunicorn -w 2 -k gthread --threads 8 -b 0.0.0.0:5000 app:app
 ```
 
+> 📖 Need detailed per-platform setup instructions?
+> See [docs/RUNNING.md](docs/RUNNING.md) — covers Windows, macOS, Linux, and Docker.
+
 > ⚠️ **Important:** Tunely is designed for **single-user, local use**. The download manager stores jobs in memory, so running multiple worker processes will split the job registry across processes. If you need multi-user support, swap the in-memory `DownloadManager` for a Redis or SQLite-backed queue.
 
 ---
