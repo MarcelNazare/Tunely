@@ -1,6 +1,6 @@
 import os
 import logging
-from flask import Flask, render_template, request, jsonify, redirect, url_for
+from flask import Flask, render_template, request, jsonify, redirect, url_for, send_from_directory
 from dotenv import load_dotenv
 from spotdl import Spotdl
 
@@ -40,6 +40,9 @@ downloader = DownloadManager(
     max_workers=int(os.getenv("MAX_DOWNLOAD_WORKERS", "2")),
 )
 
+@app.route("/favicon.ico")
+def favicon():
+    return send_from_directory("static", "favicon.ico", mimetype="image/vnd.microsoft.icon")
 
 # --- Auth Routes ---
 @app.route("/login")
