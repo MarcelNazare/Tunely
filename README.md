@@ -2,14 +2,38 @@
 
 ![Tunely UI Snapshot](public/tunely-snapshot.jpeg)
 
+
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
 [![Flask](https://img.shields.io/badge/Flask-3.0.3-green.svg)](https://flask.palletsprojects.com/)
+[![yt-dlp](https://img.shields.io/badge/yt--dlp-2026.3+-red.svg)](https://github.com/yt-dlp/yt-dlp)
 
-> **Discover. Preview. Download.**
-> A Spotify-powered web app for browsing artist catalogues, exploring discographies, and queuing metadata-rich music downloads — all from a clean, dark-themed UI.
+> **Search Spotify. Explore YouTube. Download both.**
+>
+> A dual-source music discovery and downloader — browse artist catalogues, albums, and YouTube channels inside a single dark-themed web app, then queue metadata-rich 320 kbps MP3s with one click.
 
-Tunely combines the **Spotify Web API** for discovery with **spotDL** for downloading, wrapped in a **Flask** backend with a background job queue and live progress tracking.
+Tunely is a local Flask app that sits between your browser, the **Spotify Web API**, and **YouTube** (via `yt-dlp`). It combines discovery (autocomplete, top-100 tracks, discographies, channel catalogues), playback (30-second Spotify previews), and downloading (background job queue with live progress) into a single interface.
+
+Downloads land on your filesystem fully tagged — title, artist, album, year, and embedded cover art — organized as `downloads/{artist}/{album}/{track}.mp3` for Spotify and `downloads/YouTube/{channel}/{title}.mp3` for YouTube.
+
+**Key capabilities at a glance:**
+
+| Discover | Download | Infrastructure |
+|---|---|---|
+| 🎤 Artist profiles + top 100 tracks | ⬇ Single tracks, albums, artist top-N | 🧵 Background thread pool |
+| 💿 Album tracklists | ⬇ YouTube videos and channel bulk | 📊 Live progress + cancellation |
+| 📺 YouTube channels + videos | ⬇ 320 kbps MP3 + embedded art | ⚡ 3-layer caching |
+| 🔍 Live autocomplete, both sources | 🎯 Smart artist-matching on Spotify | 🩹 Typo-tolerant YouTube search |
+| ▶ 30-second previews | 🔁 One auto-retry per track | 🐳 Docker + cross-platform install |
+
+---
+
+## 📚 Documentation
+
+| Document | Covers |
+|---|---|
+| **[docs/RUNNING.md](docs/RUNNING.md)** | Installation on Windows, macOS, Linux, Docker |
+| **[docs/HOW-IT-WORKS.md](docs/HOW-IT-WORKS.md)** | Architecture, auth flow, download pipeline, design decisions |
 
 ---
 
@@ -17,7 +41,7 @@ Tunely combines the **Spotify Web API** for discovery with **spotDL** for downlo
 
 - [Features](#-features)
 - [Tech Stack](#-tech-stack)
-- [Prerequisites](#-prerequisites)
+.spotify_cache- [Prerequisites](#-prerequisites)
 - [Installation](#-installation)
 - [Configuration](#-configuration)
 - [Running the App](#-running-the-app)

@@ -27,7 +27,7 @@ If you're looking for **installation instructions**, see [RUNNING.md](RUNNING.md
 
 ## 🏔 High-Level Overview
 
-Tunely is a **local web app** that sits between three external services and your filesystem:
+Tunely is a **local web app** that unifies two discovery sources and two download engines behind a single interface:
 
 ```
 ┌─────────────┐     ┌─────────────────┐     ┌──────────────┐     ┌──────────────┐
@@ -46,6 +46,10 @@ Tunely is a **local web app** that sits between three external services and your
 ```
 
 **In one sentence:** The browser asks Flask for search results or downloads; Flask fetches metadata from Spotify/YouTube and hands download work to a background thread pool that fetches audio via `spotDL` or `yt-dlp`, converts it with FFmpeg, and saves it to `downloads/`.
+
+- **Discovery**: Spotify Web API for artists/albums/tracks + YouTube search (with typo recovery) for channels/videos
+- **Downloads**: `spotDL` for Spotify-matched tracks + `yt-dlp` for direct YouTube downloads — both run through one shared background queue
+- **Output**: metadata-rich 320 kbps MP3s on your local filesystem
 
 **What it is NOT:**
 - ❌ Not a cloud service — everything runs on your machine
