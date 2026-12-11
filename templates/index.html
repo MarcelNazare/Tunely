@@ -1,0 +1,38 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Tunely — Music Discovery & Downloader</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='style.css') }}">
+</head>
+<body>
+
+<header>
+    <div class="logo">🎵 Tunely</div>
+    <div class="search-wrap">
+        <input id="search" type="text" placeholder="Search artists or songs…" autocomplete="off">
+        <div id="suggestions" class="suggestions"></div>
+    </div>
+</header>
+
+<main id="main">
+    <div class="hero">
+        <h1>Discover. Preview. Download.</h1>
+        <p>Search an artist to see their top 100 tracks and full discography.</p>
+    </div>
+</main>
+
+<aside id="downloads-panel">
+    <div class="panel-header">
+        <span>Downloads</span>
+        <button id="panel-toggle" aria-label="Toggle">▼</button>
+    </div>
+    <div id="downloads-list" class="panel-body"></div>
+</aside>
+
+<div id="toasts"></div>
+
+<script src="{{ url_for('static', filename='app.js') }}"></script>
+</body>
+</html>
