@@ -84,3 +84,5 @@ Desktop.ini
 *.swp
 *.swo
 *~
+
+.spotify_cache
