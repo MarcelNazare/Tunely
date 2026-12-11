@@ -10,16 +10,26 @@
 
 <header>
     <div class="logo">🎵 Tunely</div>
+
+    <div class="tabs">
+        <button class="tab active" data-tab="spotify">Spotify</button>
+        <button class="tab" data-tab="youtube">YouTube</button>
+    </div>
+
     <div class="search-wrap">
         <input id="search" type="text" placeholder="Search artists or songs…" autocomplete="off">
         <div id="suggestions" class="suggestions"></div>
+    </div>
+
+    <div id="auth-container">
+        <div id="loading-auth" class="spinner"></div>
     </div>
 </header>
 
 <main id="main">
     <div class="hero">
         <h1>Discover. Preview. Download.</h1>
-        <p>Search an artist to see their top 100 tracks and full discography.</p>
+        <p>Search Spotify for artist catalogues, or switch to YouTube for direct downloads.</p>
     </div>
 </main>
 

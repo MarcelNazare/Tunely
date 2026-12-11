@@ -1,0 +1,86 @@
+# =========================
+# Tunely Specific
+# =========================
+
+# Ignore downloaded music files and their folder
+downloads/
+*.mp3
+*.m4a
+*.wav
+*.flac
+*.webm
+*.opus
+
+# Environment variables (contains Spotify API keys)
+.env
+
+# spotDL / yt-dlp temporary files
+.spotdl/
+*.part
+*.ytdl
+
+# =========================
+# Python
+# =========================
+__pycache__/
+*.py[cod]
+*$py.class
+
+# Virtual Environments
+venv/
+env/
+.venv/
+ENV/
+
+# Distribution / packaging
+.Python
+build/
+develop-eggs/
+dist/
+downloads/  <-- (Wait, this is a python packaging folder name too, but we want to ignore the root one. It's already covered above)
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+share/python-wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+MANIFEST
+
+# Testing & Coverage
+.pytest_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.nox/
+
+# Flask instance folder (might contain local databases/sessions)
+instance/
+.webassets-cache
+
+# =========================
+# OS / System Files
+# =========================
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+Thumbs.db
+Desktop.ini
+
+# =========================
+# IDEs and Editors
+# =========================
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
