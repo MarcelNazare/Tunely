@@ -3,7 +3,7 @@
 ![Tunely UI Snapshot](public/tunely-snapshot.jpeg)
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![Flask](https://img.shields.io/badge/Flask-3.0.3-green.svg)](https://flask.palletsprojects.com/)
 [![yt-dlp](https://img.shields.io/badge/yt--dlp-2026.3+-red.svg)](https://github.com/yt-dlp/yt-dlp)
 [![spotDL](https://img.shields.io/badge/spotDL-4.4.3-orange.svg)](https://spotdl.readthedocs.io/)
@@ -139,7 +139,7 @@ Downloads land on your filesystem fully tagged — title, artist, album, year, a
 
 | Requirement | Version | Notes |
 |---|---|---|
-| **Python** | 3.9+ | 3.10 or 3.11 recommended |
+| **Python** | 3.11+ | 3.12 recommended |
 | **FFmpeg** | Any recent build | **Required** — both spotDL and yt-dlp use it to merge audio + cover art and write ID3 tags |
 | **Spotify account** | **Premium** | Since early 2026, the *owner* of the developer app must have an active Premium subscription |
 | **Internet connection** | — | Both Spotify API and YouTube require it |
