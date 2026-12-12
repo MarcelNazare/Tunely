@@ -1,12 +1,13 @@
 import os
 import logging
-from flask import Flask, render_template, request, jsonify, redirect, url_for, send_from_directory
+from flask import Flask, render_template, request, jsonify, redirect, url_for
 from dotenv import load_dotenv
 from spotdl import Spotdl
 
 from spotify_service import SpotifyService
 from youtube_service import YouTubeService
 from downloader import DownloadManager
+from storage import Storage, Settings
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("urllib3").setLevel(logging.WARNING)
@@ -20,7 +21,9 @@ app.secret_key = os.urandom(24)
 
 DOWNLOAD_DIR = os.getenv("DOWNLOAD_DIR", "downloads")
 
-# --- Services ---
+storage = Storage(db_path="tunely.db")
+settings = Settings(path="settings.json")
+
 spotify = SpotifyService()
 youtube = YouTubeService(download_dir=DOWNLOAD_DIR)
 
@@ -34,17 +37,14 @@ spotdl_client = Spotdl(
         "bitrate": "320k",
     },
 )
+
 downloader = DownloadManager(
-    spotdl_client,
-    youtube,
-    max_workers=int(os.getenv("MAX_DOWNLOAD_WORKERS", "2")),
+    spotdl_client, youtube, storage, settings,
+    max_workers=settings.get("max_workers", 2),
 )
 
-@app.route("/favicon.ico")
-def favicon():
-    return send_from_directory("static", "favicon.ico", mimetype="image/vnd.microsoft.icon")
 
-# --- Auth Routes ---
+# ---------------- Auth ----------------
 @app.route("/login")
 def login():
     return redirect(spotify.get_login_url())
@@ -80,17 +80,17 @@ def me():
             "image": user["images"][0]["url"] if user.get("images") else None,
         })
     except Exception as e:
-        logger.warning(f"Failed to fetch user profile: {e}")
+        logger.warning(f"/api/me failed: {e}")
         return jsonify({"logged_in": False})
 
 
-# --- Pages ---
+# ---------------- Pages ----------------
 @app.route("/")
 def index():
     return render_template("index.html")
 
 
-# --- Spotify Search & Discovery ---
+# ---------------- Spotify ----------------
 @app.route("/api/autocomplete")
 def api_autocomplete():
     q = request.args.get("q", "").strip()
@@ -105,19 +105,36 @@ def api_autocomplete():
 def api_search():
     q = request.args.get("q", "").strip()
     if len(q) < 2:
-        return jsonify({"artists": [], "tracks": []})
+        return jsonify({"artists": [], "tracks": [], "corrected": False})
     try:
         return jsonify(spotify.search_full(q))
     except Exception as e:
-        logger.error(f"Full search failed: {e}")
         return jsonify({"error": str(e)}), 500
 
 @app.route("/api/artist/<artist_id>")
 def api_artist(artist_id):
     try:
         data = spotify.artist_details(artist_id)
-        data["top_tracks"] = spotify.top_tracks(artist_id, data["artist"]["name"], limit=100)
+        data["top_tracks"] = spotify.top_tracks(
+            artist_id, data["artist"]["name"], limit=100,
+        )
         return jsonify(data)
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+@app.route("/api/artist/<artist_id>/albums")
+def api_artist_albums(artist_id):
+    offset = max(0, int(request.args.get("offset", 20)))
+    limit = min(int(request.args.get("limit", 20)), 50)
+    try:
+        return jsonify(spotify.get_artist_albums(artist_id, offset=offset, limit=limit))
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+@app.route("/api/artist/<artist_id>/related")
+def api_artist_related(artist_id):
+    try:
+        return jsonify(spotify.get_related_artists(artist_id))
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
@@ -128,8 +145,67 @@ def api_album(album_id):
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
+@app.route("/api/album/<album_id>/tracks")
+def api_album_tracks(album_id):
+    offset = max(0, int(request.args.get("offset", 50)))
+    limit = min(int(request.args.get("limit", 50)), 50)
+    try:
+        return jsonify(spotify.get_album_tracks(album_id, offset=offset, limit=limit))
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
 
-# --- YouTube Search & Download ---
+
+# ---------------- Library ----------------
+@app.route("/api/user/playlists")
+def api_user_playlists():
+    if not spotify.is_logged_in():
+        return jsonify({"error": "not logged in"}), 401
+    try:
+        return jsonify(spotify.get_user_playlists())
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+@app.route("/api/playlist/<playlist_id>")
+def api_playlist(playlist_id):
+    if not spotify.is_logged_in():
+        return jsonify({"error": "not logged in"}), 401
+    try:
+        return jsonify(spotify.get_playlist(playlist_id))
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+@app.route("/api/user/liked")
+def api_user_liked():
+    if not spotify.is_logged_in():
+        return jsonify({"error": "not logged in"}), 401
+    try:
+        return jsonify(spotify.get_liked_songs())
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+@app.route("/api/user/top/artists")
+def api_user_top_artists():
+    if not spotify.is_logged_in():
+        return jsonify({"error": "not logged in"}), 401
+    tr = request.args.get("time_range", "medium_term")
+    if tr not in ("short_term", "medium_term", "long_term"):
+        tr = "medium_term"
+    try:
+        return jsonify(spotify.get_user_top_artists(limit=20, time_range=tr))
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+@app.route("/api/user/recent")
+def api_user_recent():
+    if not spotify.is_logged_in():
+        return jsonify({"error": "not logged in"}), 401
+    try:
+        return jsonify(spotify.get_recently_played())
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+# ---------------- YouTube ----------------
 @app.route("/api/youtube/search")
 def api_youtube_search():
     q = request.args.get("q", "").strip()
@@ -139,7 +215,6 @@ def api_youtube_search():
     try:
         return jsonify(youtube.search(q, limit=limit))
     except Exception as e:
-        logger.error(f"YouTube search failed: {e}")
         return jsonify({"error": str(e)}), 500
 
 @app.route("/api/youtube/search-full")
@@ -151,8 +226,99 @@ def api_youtube_search_full():
     try:
         return jsonify(youtube.search_full(q, limit=limit))
     except Exception as e:
-        logger.error(f"YouTube full search failed: {e}")
         return jsonify({"error": str(e)}), 500
+
+@app.route("/api/youtube/suggest")
+def api_youtube_suggest():
+    q = request.args.get("q", "").strip()
+    if len(q) < 2:
+        return jsonify([])
+    try:
+        return jsonify(youtube.suggest(q, limit=8))
+    except Exception:
+        return jsonify([])
+
+@app.route("/api/youtube/channel")
+def api_youtube_channel():
+    url = request.args.get("url", "").strip()
+    offset = max(0, int(request.args.get("offset", 0)))
+    limit = min(int(request.args.get("limit", 30)), 50)
+    if not url:
+        return jsonify({"error": "url required"}), 400
+    try:
+        return jsonify(youtube.get_channel(url, offset=offset, limit=limit))
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+# ---------------- Downloads ----------------
+@app.route("/api/download/track", methods=["POST"])
+def download_track():
+    body = request.get_json(silent=True) or {}
+    title = (body.get("title") or "").strip()
+    artist = (body.get("artist") or "").strip()
+    if not title or not artist:
+        return jsonify({"error": "title and artist required"}), 400
+    job_id = downloader.create_job(
+        "track", [{"title": title, "artist": artist}], f"{artist} — {title}",
+    )
+    return jsonify({"job_id": job_id})
+
+@app.route("/api/download/artist", methods=["POST"])
+def download_artist():
+    body = request.get_json(silent=True) or {}
+    artist_id = body.get("artist_id")
+    limit = min(int(body.get("limit", 20)), 100)
+    if not artist_id:
+        return jsonify({"error": "artist_id required"}), 400
+    try:
+        artist = spotify.artist_details(artist_id)["artist"]
+        tracks = spotify.top_tracks(artist_id, artist["name"], limit=limit)
+        if not tracks:
+            return jsonify({"error": "No tracks found"}), 404
+        items = [{"title": t["name"], "artist": artist["name"]} for t in tracks]
+        job_id = downloader.create_job(
+            "artist", items, f"{artist['name']} — top {len(items)}",
+        )
+        return jsonify({"job_id": job_id, "count": len(items)})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+@app.route("/api/download/album", methods=["POST"])
+def download_album():
+    body = request.get_json(silent=True) or {}
+    album_id = body.get("album_id")
+    if not album_id:
+        return jsonify({"error": "album_id required"}), 400
+    try:
+        data = spotify.album_details(album_id)
+        album = data["album"]
+        items = [{"title": t["name"], "artist": t["artists"]} for t in data["tracks"]]
+        job_id = downloader.create_job(
+            "album", items, f"{album['artist']} — {album['name']}",
+        )
+        return jsonify({"job_id": job_id, "count": len(items)})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+@app.route("/api/download/bulk", methods=["POST"])
+def download_bulk():
+    body = request.get_json(silent=True) or {}
+    items = body.get("items") or []
+    if not items:
+        return jsonify({"error": "items array required"}), 400
+    clean = []
+    for it in items:
+        if isinstance(it, dict):
+            title = (it.get("title") or "").strip()
+            artist = (it.get("artist") or "").strip()
+            if title and artist:
+                clean.append({"title": title, "artist": artist})
+    if not clean:
+        return jsonify({"error": "no valid items"}), 400
+    label = body.get("label") or f"Spotify — {len(clean)} tracks"
+    job_id = downloader.create_job("spotify_bulk", clean, label)
+    return jsonify({"job_id": job_id, "count": len(clean)})
 
 @app.route("/api/youtube/download", methods=["POST"])
 def api_youtube_download():
@@ -170,101 +336,28 @@ def api_youtube_download():
     )
     return jsonify({"job_id": job_id})
 
-@app.route("/api/youtube/suggest")
-def api_youtube_suggest():
-    q = request.args.get("q", "").strip()
-    if len(q) < 2:
-        return jsonify([])
-    try:
-        return jsonify(youtube.suggest(q, limit=8))
-    except Exception as e:
-        logger.warning(f"YouTube suggest failed: {e}")
-        return jsonify([])
-
-@app.route("/api/youtube/channel")
-def api_youtube_channel():
-    url = request.args.get("url", "").strip()
-    offset = max(0, int(request.args.get("offset", 0)))
-    limit = min(int(request.args.get("limit", 30)), 50)
-    if not url:
-        return jsonify({"error": "url required"}), 400
-    try:
-        return jsonify(youtube.get_channel(url, offset=offset, limit=limit))
-    except Exception as e:
-        logger.error(f"YouTube channel fetch failed: {e}")
-        return jsonify({"error": str(e)}), 500
-
-
 @app.route("/api/youtube/download-bulk", methods=["POST"])
 def api_youtube_download_bulk():
     body = request.get_json(silent=True) or {}
     items = body.get("items") or []
-    if not items or not isinstance(items, list):
+    if not items:
         return jsonify({"error": "items array required"}), 400
-    # Normalize each item
     clean = []
     for it in items:
-        if not isinstance(it, dict) or not it.get("url"):
-            continue
-        clean.append({
-            "url": it["url"],
-            "title": it.get("title") or "",
-            "artist": it.get("artist") or "",
-        })
+        if isinstance(it, dict) and it.get("url"):
+            clean.append({
+                "url": it["url"],
+                "title": it.get("title") or "",
+                "artist": it.get("artist") or "",
+            })
     if not clean:
         return jsonify({"error": "no valid items"}), 400
-
     label = body.get("label") or f"YouTube — {len(clean)} videos"
     job_id = downloader.create_job("youtube_bulk", clean, label, provider="youtube")
     return jsonify({"job_id": job_id, "count": len(clean)})
 
 
-# --- Spotify Downloads ---
-@app.route("/api/download/track", methods=["POST"])
-def download_track():
-    body = request.get_json(silent=True) or {}
-    title = (body.get("title") or "").strip()
-    artist = (body.get("artist") or "").strip()
-    if not title or not artist:
-        return jsonify({"error": "title and artist required"}), 400
-    job_id = downloader.create_job("track", [{"title": title, "artist": artist}], f"{artist} — {title}")
-    return jsonify({"job_id": job_id})
-
-@app.route("/api/download/artist", methods=["POST"])
-def download_artist():
-    body = request.get_json(silent=True) or {}
-    artist_id = body.get("artist_id")
-    limit = min(int(body.get("limit", 20)), 100)
-    if not artist_id:
-        return jsonify({"error": "artist_id required"}), 400
-    try:
-        artist = spotify.artist_details(artist_id)["artist"]
-        tracks = spotify.top_tracks(artist_id, artist["name"], limit=limit)
-        if not tracks:
-            return jsonify({"error": "No tracks found"}), 404
-        items = [{"title": t["name"], "artist": artist["name"]} for t in tracks]
-        job_id = downloader.create_job("artist", items, f"{artist['name']} — top {len(items)}")
-        return jsonify({"job_id": job_id, "count": len(items)})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
-@app.route("/api/download/album", methods=["POST"])
-def download_album():
-    body = request.get_json(silent=True) or {}
-    album_id = body.get("album_id")
-    if not album_id:
-        return jsonify({"error": "album_id required"}), 400
-    try:
-        data = spotify.album_details(album_id)
-        album = data["album"]
-        items = [{"title": t["name"], "artist": t["artists"]} for t in data["tracks"]]
-        job_id = downloader.create_job("album", items, f"{album['artist']} — {album['name']}")
-        return jsonify({"job_id": job_id, "count": len(items)})
-    except Exception as e:
-        return jsonify({"error": str(e)}), 500
-
-
-# --- Job Management ---
+# ---------------- Job management ----------------
 @app.route("/api/downloads")
 def api_downloads():
     return jsonify(downloader.list_jobs())
@@ -276,8 +369,71 @@ def api_download_status(job_id):
 
 @app.route("/api/downloads/<job_id>/cancel", methods=["POST"])
 def api_download_cancel(job_id):
-    ok = downloader.cancel_job(job_id)
-    return jsonify({"cancelled": ok})
+    return jsonify({"cancelled": downloader.cancel_job(job_id)})
+
+
+# ---------------- History ----------------
+@app.route("/api/history")
+def api_history():
+    limit = min(int(request.args.get("limit", 100)), 500)
+    status = request.args.get("status") or None
+    return jsonify(storage.list_jobs(limit=limit, status=status))
+
+@app.route("/api/history/<job_id>", methods=["DELETE"])
+def api_history_delete(job_id):
+    storage.delete_job(job_id)
+    return jsonify({"deleted": True})
+
+@app.route("/api/history", methods=["DELETE"])
+def api_history_clear():
+    storage.clear()
+    return jsonify({"cleared": True})
+
+@app.route("/api/history/<job_id>/retry", methods=["POST"])
+def api_history_retry(job_id):
+    try:
+        new_id = downloader.retry_job(job_id)
+        return jsonify({"job_id": new_id})
+    except ValueError as e:
+        return jsonify({"error": str(e)}), 404
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500
+
+
+# ---------------- Settings ----------------
+@app.route("/api/settings")
+def api_settings_get():
+    return jsonify(settings.all())
+
+@app.route("/api/settings", methods=["PATCH"])
+def api_settings_patch():
+    body = request.get_json(silent=True) or {}
+    updated = settings.update(**body)
+    return jsonify(updated)
+
+
+# ---------------- Stats ----------------
+@app.route("/api/stats")
+def api_stats():
+    jobs = storage.list_jobs(limit=10000)
+    total_tracks = sum(j["total"] for j in jobs)
+    completed = sum(j["completed"] for j in jobs)
+    failed = sum(j["failed"] for j in jobs)
+    size = 0
+    if os.path.isdir(DOWNLOAD_DIR):
+        for root, _, files in os.walk(DOWNLOAD_DIR):
+            for f in files:
+                try:
+                    size += os.path.getsize(os.path.join(root, f))
+                except OSError:
+                    pass
+    return jsonify({
+        "total_jobs": len(jobs),
+        "total_tracks": total_tracks,
+        "completed_tracks": completed,
+        "failed_tracks": failed,
+        "storage_bytes": size,
+    })
 
 
 if __name__ == "__main__":

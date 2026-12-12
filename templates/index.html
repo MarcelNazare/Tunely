@@ -15,6 +15,7 @@
     <div class="tabs">
         <button class="tab active" data-tab="spotify">Spotify</button>
         <button class="tab" data-tab="youtube">YouTube</button>
+        <button class="tab" data-tab="library" style="display:none">Library</button>
     </div>
 
     <div class="search-wrap">
@@ -22,16 +23,22 @@
         <div id="suggestions" class="suggestions"></div>
     </div>
 
+    <button class="header-icon" id="history-btn" title="Download History (g h)">⏱</button>
+    <button class="header-icon" id="settings-btn" title="Settings (g ,)">⚙</button>
+
     <div id="auth-container">
-        <div id="loading-auth" class="spinner"></div>
+        <div class="spinner"></div>
     </div>
 </header>
 
 <main id="main">
     <div class="hero">
-    <h1>Discover. Preview. Download.</h1>
-    <p>Search Spotify for artist catalogues, or switch to YouTube for direct downloads.</p>
-</div>
+        <h1>Discover. Preview. Download.</h1>
+        <p>Search Spotify for artist catalogues, or switch to YouTube for direct downloads.</p>
+        <p style="margin-top:16px;font-size:13px;color:var(--muted)">
+            Press <kbd>/</kbd> or <kbd>Cmd/Ctrl+K</kbd> to search · <kbd>g</kbd>+<kbd>s</kbd>/<kbd>y</kbd>/<kbd>l</kbd>/<kbd>h</kbd> to switch · <kbd>?</kbd> for all shortcuts
+        </p>
+    </div>
 </main>
 
 <aside id="downloads-panel">
@@ -41,6 +48,27 @@
     </div>
     <div id="downloads-list" class="panel-body"></div>
 </aside>
+
+<div id="shortcut-help" class="modal-backdrop" style="display:none">
+    <div class="modal">
+        <div class="modal-header">
+            <h2>Keyboard Shortcuts</h2>
+            <button class="modal-close" data-modal-close>✕</button>
+        </div>
+        <div class="modal-body">
+            <table class="shortcuts-table">
+                <tr><td><kbd>/</kbd> or <kbd>⌘K</kbd></td><td>Focus search</td></tr>
+                <tr><td><kbd>Esc</kbd></td><td>Clear search / close modal</td></tr>
+                <tr><td><kbd>g</kbd> <kbd>s</kbd></td><td>Go to Spotify</td></tr>
+                <tr><td><kbd>g</kbd> <kbd>y</kbd></td><td>Go to YouTube</td></tr>
+                <tr><td><kbd>g</kbd> <kbd>l</kbd></td><td>Go to Library</td></tr>
+                <tr><td><kbd>g</kbd> <kbd>h</kbd></td><td>Go to History</td></tr>
+                <tr><td><kbd>g</kbd> <kbd>,</kbd></td><td>Open Settings</td></tr>
+                <tr><td><kbd>?</kbd></td><td>Show this dialog</td></tr>
+            </table>
+        </div>
+    </div>
+</div>
 
 <div id="toasts"></div>
 

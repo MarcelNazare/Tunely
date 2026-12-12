@@ -257,19 +257,24 @@ class YouTubeService:
             "has_more": len(videos) >= limit,
         }
 
-    def download_audio(self, video_url: str, title_hint: str = "", artist_hint: str = ""):
+    def download_audio(self, video_url, title_hint="", artist_hint="",
+                       fmt="mp3", quality="320k"):
+        """Download best audio from YouTube, convert to chosen format with metadata."""
         outtmpl = os.path.join(
-            self.download_dir,
-            "YouTube",
-            "%(uploader)s",
-            "%(title)s.%(ext)s",
+            self.download_dir, "YouTube", "%(uploader)s", "%(title)s.%(ext)s",
         )
+        quality_num = quality.replace("k", "") if fmt == "mp3" else "0"
+
         opts = {
             **self._base_opts(),
             "format": "bestaudio/best",
             "outtmpl": outtmpl,
             "postprocessors": [
-                {"key": "FFmpegExtractAudio", "preferredcodec": "mp3", "preferredquality": "320"},
+                {
+                    "key": "FFmpegExtractAudio",
+                    "preferredcodec": fmt,
+                    "preferredquality": quality_num,
+                },
                 {"key": "FFmpegMetadata"},
                 {"key": "EmbedThumbnail"},
             ],
@@ -278,7 +283,10 @@ class YouTubeService:
         }
         if artist_hint and title_hint:
             opts["postprocessor_args"] = {
-                "FFmpegMetadata": ["-metadata", f"artist={artist_hint}", "-metadata", f"title={title_hint}"],
+                "FFmpegMetadata": [
+                    "-metadata", f"artist={artist_hint}",
+                    "-metadata", f"title={title_hint}",
+                ],
             }
 
         with yt_dlp.YoutubeDL(opts) as ydl:
