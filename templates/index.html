@@ -16,6 +16,7 @@
         <button class="tab active" data-tab="spotify">Spotify</button>
         <button class="tab" data-tab="youtube">YouTube</button>
         <button class="tab" data-tab="library" style="display:none">Library</button>
+        <button class="tab" data-tab="music">My Music</button>
     </div>
 
     <div class="search-wrap">
@@ -75,6 +76,37 @@
     <button id="clear-selection-btn" class="btn-icon">Clear</button>
     <button id="download-selected-btn" class="btn-primary">⬇ Download</button>
 </div>
+
+<div id="player-bar" class="player-bar" style="display:none">
+    <div class="player-track">
+        <div id="player-cover" class="player-cover">🎵</div>
+        <div class="player-meta">
+            <div id="player-title">—</div>
+            <div id="player-artist">—</div>
+            <span id="player-mode-badge" class="player-badge" style="display:none">PREVIEW</span>
+        </div>
+    </div>
+
+    <div id="player-controls" class="player-controls">
+        <button id="player-prev" class="player-btn" title="Previous">⏮</button>
+        <button id="player-play" class="player-btn player-play" title="Play/Pause">▶</button>
+        <button id="player-next" class="player-btn" title="Next">⏭</button>
+    </div>
+
+    <div class="player-progress">
+        <span id="player-time">0:00</span>
+        <input id="player-seek" type="range" min="0" max="100" value="0" step="0.1">
+        <span id="player-duration">0:00</span>
+    </div>
+
+    <div class="player-volume">
+        <span id="player-vol-icon">🔊</span>
+        <input id="player-vol" type="range" min="0" max="1" step="0.01" value="1">
+    </div>
+
+    <button id="player-close" class="player-btn" title="Close player">✕</button>
+</div>
+
 <div id="toasts"></div>
 
 <script src="{{ url_for('static', filename='app.js') }}"></script>

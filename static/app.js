@@ -75,14 +75,299 @@ function formatRelative(iso) {
 }
 
 // ============================================================
-// Selection — multi-select for bulk download
+// Player — unified audio player for previews and local files
+// ============================================================
+const Player = {
+    audio: null,
+    queue: [],
+    index: 0,
+    mode: 'local',        // 'local' | 'preview'
+    initialised: false,
+
+    init() {
+        if (this.initialised) return;
+        this.initialised = true;
+
+        this.audio = new Audio();
+        this.audio.preload = 'metadata';
+        this.audio.volume = 1;
+
+        this.audio.addEventListener('ended', () => this.next());
+        this.audio.addEventListener('timeupdate', () => this.updateProgress());
+        this.audio.addEventListener('loadedmetadata', () => {
+            document.getElementById('player-duration').textContent =
+                this.formatTime(this.audio.duration);
+        });
+        this.audio.addEventListener('play', () => this.updatePlayButton());
+        this.audio.addEventListener('pause', () => this.updatePlayButton());
+        this.audio.addEventListener('error', () => {
+            if (!this.audio.src) return;
+            toast('Playback error — file may be missing', 'error');
+            this.next();
+        });
+
+        document.getElementById('player-play').onclick = () => this.toggle();
+        document.getElementById('player-prev').onclick = () => this.prev();
+        document.getElementById('player-next').onclick = () => this.next();
+        document.getElementById('player-close').onclick = () => this.close();
+        document.getElementById('player-seek').oninput = (e) => {
+            if (this.audio.duration) {
+                this.audio.currentTime = (parseFloat(e.target.value) / 100) * this.audio.duration;
+            }
+        };
+        document.getElementById('player-vol').oninput = (e) => {
+            this.audio.volume = parseFloat(e.target.value);
+            document.getElementById('player-vol-icon').textContent =
+                this.audio.volume === 0 ? '🔇' :
+                this.audio.volume < 0.5 ? '🔉' : '🔊';
+        };
+    },
+
+    current() { return this.queue[this.index] || null; },
+
+    playTrack(track, queue, index) {
+        this.mode = 'local';
+        this.queue = queue || [track];
+        this.index = index || 0;
+        this._load();
+    },
+
+    playPreview(url, title, artist) {
+        this.mode = 'preview';
+        this.queue = [{ isPreview: true, preview_url: url, title, artist }];
+        this.index = 0;
+        this._load();
+    },
+
+    _load() {
+        const t = this.current();
+        if (!t) return;
+
+        let src;
+        if (t.isPreview) {
+            src = t.preview_url;
+        } else {
+            const encoded = t.path.split('/').map(encodeURIComponent).join('/');
+            src = `/files/${encoded}`;
+        }
+
+        this.audio.src = src;
+        this.audio.play().catch(err => {
+            toast(`Cannot play: ${err.message}`, 'error');
+        });
+
+        this._renderNowPlaying();
+        this._updateModeUI();
+        document.getElementById('player-bar').style.display = 'flex';
+        document.body.classList.add('has-player');
+        this._highlightCurrentCard();
+    },
+
+    toggle() {
+        if (!this.audio.src) return;
+        if (this.audio.paused) this.audio.play();
+        else this.audio.pause();
+    },
+
+    next() {
+        if (this.index < this.queue.length - 1) {
+            this.index++;
+            this._load();
+        } else if (this.mode === 'local') {
+            this.audio.pause();
+            this.audio.currentTime = 0;
+        }
+    },
+
+    prev() {
+        // Restart current track if we're past 3 seconds, else go to previous
+        if (this.audio.currentTime > 3) {
+            this.audio.currentTime = 0;
+            return;
+        }
+        if (this.index > 0) {
+            this.index--;
+            this._load();
+        }
+    },
+
+    close() {
+        this.audio.pause();
+        this.audio.removeAttribute('src');
+        this.audio.load();
+        document.getElementById('player-bar').style.display = 'none';
+        document.body.classList.remove('has-player');
+        this.queue = [];
+        this.index = 0;
+        this._highlightCurrentCard();
+    },
+
+    _renderNowPlaying() {
+        const t = this.current();
+        if (!t) return;
+        document.getElementById('player-title').textContent = t.title || '—';
+        const parts = [t.artist, t.album].filter(Boolean);
+        document.getElementById('player-artist').textContent = parts.join(' — ') || '—';
+        document.getElementById('player-cover').textContent =
+            t.provider === 'youtube' ? '📺' : '🎵';
+    },
+
+    _updateModeUI() {
+        const controls = document.getElementById('player-controls');
+        const badge = document.getElementById('player-mode-badge');
+        if (this.mode === 'preview') {
+            controls.style.display = 'none';
+            badge.style.display = 'inline-block';
+            badge.textContent = 'PREVIEW · 30s';
+        } else {
+            controls.style.display = 'flex';
+            badge.style.display = 'none';
+        }
+    },
+
+    updatePlayButton() {
+        document.getElementById('player-play').textContent = this.audio.paused ? '▶' : '⏸';
+    },
+
+    updateProgress() {
+        const pct = this.audio.duration
+            ? (this.audio.currentTime / this.audio.duration) * 100
+            : 0;
+        document.getElementById('player-seek').value = pct;
+        document.getElementById('player-time').textContent =
+            this.formatTime(this.audio.currentTime);
+    },
+
+    formatTime(sec) {
+        if (!sec || isNaN(sec)) return '0:00';
+        const m = Math.floor(sec / 60);
+        const s = String(Math.floor(sec % 60)).padStart(2, '0');
+        return `${m}:${s}`;
+    },
+
+    _highlightCurrentCard() {
+        document.querySelectorAll('.card.playing').forEach(c => c.classList.remove('playing'));
+        const t = this.current();
+        if (!t || t.isPreview || !t.path) return;
+        document.querySelectorAll('.local-play').forEach(btn => {
+            if (btn.dataset.path === t.path) {
+                btn.closest('.card')?.classList.add('playing');
+            }
+        });
+    },
+};
+
+// ============================================================
+// My Music (local library)
+// ============================================================
+async function loadMyMusic() {
+    const main = document.getElementById('main');
+    main.innerHTML = `<div class="hero"><div class="spinner"></div><p>Scanning your music…</p></div>`;
+    try {
+        const tracks = await api('/api/local/tracks');
+        renderMyMusic(tracks);
+    } catch (e) {
+        main.innerHTML = `<div class="hero"><p style="color:var(--danger)">Error: ${esc(e.message)}</p></div>`;
+    }
+}
+
+function renderMyMusic(tracks) {
+    const main = document.getElementById('main');
+
+    if (!tracks.length) {
+        main.innerHTML = `
+            <div class="search-header">
+                <h1>My Music</h1>
+                <p>Nothing downloaded yet</p>
+            </div>
+            <div class="section">
+                <p style="color:var(--muted);text-align:center;padding:40px">
+                    Download some tracks from Spotify or YouTube — they'll appear here, ready to play.
+                </p>
+            </div>`;
+        return;
+    }
+
+    const totalSize = tracks.reduce((sum, t) => sum + (t.size || 0), 0);
+    const grouped = {};
+    for (const t of tracks) (grouped[t.artist] = grouped[t.artist] || []).push(t);
+
+    let html = `
+        <div class="search-header">
+            <h1>My Music</h1>
+            <p>${tracks.length} track${tracks.length !== 1 ? 's' : ''} · ${Object.keys(grouped).length} artist${Object.keys(grouped).length !== 1 ? 's' : ''} · ${formatBytes(totalSize)}</p>
+            <div style="margin-top:16px;display:flex;gap:8px;flex-wrap:wrap">
+                <button class="btn-primary" id="play-all-music">▶ Play All</button>
+                <button class="btn-icon" id="shuffle-music">🔀 Shuffle</button>
+            </div>
+        </div>`;
+
+    for (const [artist, list] of Object.entries(grouped)) {
+        html += `
+            <div class="section">
+                <h2 class="section-title">${esc(artist)} <span style="color:var(--muted);font-size:13px;font-weight:400">(${list.length})</span></h2>
+                <div class="grid">
+                    ${list.map(t => renderLocalTrackCard(t)).join('')}
+                </div>
+            </div>`;
+    }
+
+    main.innerHTML = html;
+
+    document.getElementById('play-all-music').onclick = () => {
+        Player.playTrack(tracks[0], tracks, 0);
+    };
+    document.getElementById('shuffle-music').onclick = () => {
+        const shuffled = [...tracks].sort(() => Math.random() - 0.5);
+        Player.playTrack(shuffled[0], shuffled, 0);
+    };
+
+    main.querySelectorAll('.local-play').forEach(btn => {
+        btn.onclick = (ev) => {
+            ev.stopPropagation();
+            const idx = tracks.findIndex(t => t.path === btn.dataset.path);
+            if (idx >= 0) Player.playTrack(tracks[idx], tracks, idx);
+        };
+    });
+    main.querySelectorAll('.local-delete').forEach(btn => {
+        btn.onclick = async (ev) => {
+            ev.stopPropagation();
+            if (!confirm(`Delete "${btn.dataset.title}"? This cannot be undone.`)) return;
+            try {
+                await api(`/api/local/track?path=${encodeURIComponent(btn.dataset.path)}`, { method: 'DELETE' });
+                toast('File deleted.');
+                loadMyMusic();
+            } catch (e) { toast(`Error: ${e.message}`, 'error'); }
+        };
+    });
+
+    Player._highlightCurrentCard();
+}
+
+function renderLocalTrackCard(t) {
+    const isCurrent = Player.current()?.path === t.path;
+    return `
+        <div class="card ${isCurrent ? 'playing' : ''}">
+            <div class="img-placeholder" style="aspect-ratio:1;background:linear-gradient(135deg,#1e1e24,#3a3a44);display:flex;align-items:center;justify-content:center;font-size:48px;color:#666">
+                ${t.provider === 'youtube' ? '📺' : '🎵'}
+            </div>
+            <h3 title="${esc(t.title)}">${esc(t.title)}</h3>
+            <div class="sub" title="${esc(t.album || t.artist)}">${esc(t.album || t.artist)} · ${formatBytes(t.size)}</div>
+            <div class="card-actions">
+                <button class="btn-icon local-play" data-path="${esc(t.path)}">▶ Play</button>
+                <button class="btn-icon local-delete"
+                        data-path="${esc(t.path)}"
+                        data-title="${esc(t.title)}">🗑</button>
+            </div>
+        </div>`;
+}
+
+// ============================================================
+// Selection
 // ============================================================
 const Selection = {
     items: new Map(),
-
-    key(item) {
-        return `${item.provider || 'spotify'}::${item.title || ''}::${item.artist || ''}::${item.url || ''}`;
-    },
+    key(item) { return `${item.provider || 'spotify'}::${item.title || ''}::${item.artist || ''}::${item.url || ''}`; },
     has(item) { return this.items.has(this.key(item)); },
     toggle(item) {
         const k = this.key(item);
@@ -90,18 +375,13 @@ const Selection = {
         else this.items.set(k, item);
         this.render();
     },
-    clear() {
-        this.items.clear();
-        this.render();
-    },
+    clear() { this.items.clear(); this.render(); },
     size() { return this.items.size; },
     list() { return Array.from(this.items.values()); },
-
     render() {
         const bar = document.getElementById('selection-bar');
         if (!bar) return;
         const n = this.items.size;
-
         if (n === 0) {
             bar.style.display = 'none';
             document.body.classList.remove('has-selection');
@@ -113,7 +393,6 @@ const Selection = {
             document.getElementById('download-selected-btn').textContent =
                 `⬇ Download ${n} track${n !== 1 ? 's' : ''}`;
         }
-
         document.querySelectorAll('.track-checkbox').forEach(cb => {
             const item = {
                 provider: cb.dataset.provider || 'spotify',
@@ -128,7 +407,6 @@ const Selection = {
     },
 };
 
-/** Generate the checkbox label for a track card. */
 function trackCheckboxHTML(item) {
     const checked = Selection.has(item) ? 'checked' : '';
     return `
@@ -143,7 +421,6 @@ function trackCheckboxHTML(item) {
         </label>`;
 }
 
-// Delegated change handler for all checkboxes
 document.addEventListener('change', (e) => {
     if (!e.target.classList.contains('track-checkbox')) return;
     const cb = e.target;
@@ -155,7 +432,6 @@ document.addEventListener('change', (e) => {
     });
 });
 
-// Selection bar buttons
 document.addEventListener('DOMContentLoaded', () => {
     const selectAll = document.getElementById('select-all-btn');
     const clearBtn = document.getElementById('clear-selection-btn');
@@ -176,7 +452,6 @@ document.addEventListener('DOMContentLoaded', () => {
     if (dlBtn) dlBtn.onclick = async () => {
         const items = Selection.list();
         if (!items.length) return;
-
         const spotify = items.filter(i => i.provider === 'spotify');
         const youtube = items.filter(i => i.provider === 'youtube');
         let anySuccess = false;
@@ -195,7 +470,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 anySuccess = true;
             } catch (e) { toast(`Spotify error: ${e.message}`, 'error'); }
         }
-
         if (youtube.length) {
             try {
                 const r = await api('/api/youtube/download-bulk', {
@@ -210,7 +484,6 @@ document.addEventListener('DOMContentLoaded', () => {
                 anySuccess = true;
             } catch (e) { toast(`YouTube error: ${e.message}`, 'error'); }
         }
-
         if (anySuccess) {
             Selection.clear();
             startPolling();
@@ -219,7 +492,7 @@ document.addEventListener('DOMContentLoaded', () => {
 });
 
 // ============================================================
-// Search History (localStorage)
+// Search History
 // ============================================================
 const SearchHistory = {
     KEY: 'tunely_search_history',
@@ -261,11 +534,7 @@ function notifyCompletion(job) {
         ? `${job.completed}/${job.total} completed · ${job.failed} failed`
         : `${job.total} track${job.total !== 1 ? 's' : ''} downloaded`;
     try {
-        new Notification(title, {
-            body,
-            icon: '/static/favicon.svg',
-            tag: 'tunely-' + job.id,
-        });
+        new Notification(title, { body, icon: '/static/favicon.svg', tag: 'tunely-' + job.id });
     } catch {}
 }
 
@@ -341,6 +610,11 @@ function setActiveTab(name) {
         loadLibrary();
         return;
     }
+    if (name === 'music') {
+        searchWrap.style.visibility = 'hidden';
+        loadMyMusic();
+        return;
+    }
     searchWrap.style.visibility = 'visible';
 
     if (name === 'youtube') {
@@ -396,10 +670,15 @@ document.addEventListener('keydown', (e) => {
         document.getElementById('shortcut-help').style.display = 'flex';
         return;
     }
+    if (e.key === ' ' && Player.audio && Player.audio.src) {
+        e.preventDefault();
+        Player.toggle();
+        return;
+    }
     if (gPending) {
         gPending = false;
         clearTimeout(gTimer);
-        const map = { s: 'spotify', y: 'youtube', l: 'library' };
+        const map = { s: 'spotify', y: 'youtube', l: 'library', m: 'music' };
         if (map[e.key]) { setActiveTab(map[e.key]); return; }
         if (e.key === 'h') { document.getElementById('history-btn').click(); return; }
         if (e.key === ',') { document.getElementById('settings-btn').click(); return; }
@@ -429,7 +708,7 @@ let debounceTimer;
 
 search.addEventListener('focus', () => {
     const q = search.value.trim();
-    if (q || activeTab === 'library') return;
+    if (q || activeTab === 'library' || activeTab === 'music') return;
     const history = SearchHistory.list();
     if (!history.length) return;
 
@@ -542,7 +821,6 @@ suggestionsBox.addEventListener('click', (e) => {
     const item = e.target.closest('.suggestion');
     if (!item) return;
     suggestionsBox.classList.remove('show');
-
     if (item.classList.contains('text-suggestion')) {
         search.value = item.dataset.query;
         performSearch(item.dataset.query);
@@ -579,12 +857,10 @@ async function performSearch(query) {
         }
         return;
     }
-
     if (!isLoggedIn) {
         main.innerHTML = `<div class="hero"><p style="color:var(--danger)">Please log in to search Spotify.</p></div>`;
         return;
     }
-
     try {
         const data = await api(`/api/search?q=${encodeURIComponent(query)}`);
         renderSearchResults(query, data);
@@ -594,7 +870,7 @@ async function performSearch(query) {
 }
 
 // ============================================================
-// Spotify search renderers
+// Spotify search results
 // ============================================================
 function renderSearchResults(originalQuery, data) {
     const { artists, tracks, query: searchedQuery, corrected } = data;
@@ -631,17 +907,13 @@ function renderSearchResults(originalQuery, data) {
                 </div>
             </div>`;
     }
-
     if (tracks.length) {
         html += `
             <div class="section">
                 <h2 class="section-title">🎵 Songs</h2>
-                <div class="grid">
-                    ${tracks.map(t => renderSearchTrackCard(t)).join('')}
-                </div>
+                <div class="grid">${tracks.map(t => renderSearchTrackCard(t)).join('')}</div>
             </div>`;
     }
-
     if (!artists.length && !tracks.length) {
         html += `<div class="section"><p style="color:var(--muted)">No results found for "${esc(originalQuery)}".</p></div>`;
     }
@@ -667,19 +939,17 @@ function renderSearchResults(originalQuery, data) {
         btn.onclick = (ev) => { ev.stopPropagation(); downloadTrack(btn.dataset.title, btn.dataset.artist); };
     });
     main.querySelectorAll('.preview-track').forEach(btn => {
-        btn.onclick = (ev) => { ev.stopPropagation(); playPreview(btn.dataset.url, btn.dataset.title, btn.dataset.artist); };
+        btn.onclick = (ev) => {
+            ev.stopPropagation();
+            Player.playPreview(btn.dataset.url, btn.dataset.title, btn.dataset.artist);
+        };
     });
 
     Selection.render();
 }
 
 function renderSearchTrackCard(t) {
-    const item = {
-        provider: 'spotify',
-        title: t.name,
-        artist: t.artist_names,
-        url: null,
-    };
+    const item = { provider: 'spotify', title: t.name, artist: t.artist_names, url: null };
     return `
         <div class="card">
             ${trackCheckboxHTML(item)}
@@ -701,7 +971,7 @@ function renderSearchTrackCard(t) {
 }
 
 // ============================================================
-// YouTube renderers
+// YouTube results
 // ============================================================
 function renderYouTubeResults(originalQuery, data) {
     const { channels, videos, query: searchedQuery, corrected } = data;
@@ -738,17 +1008,13 @@ function renderYouTubeResults(originalQuery, data) {
                 </div>
             </div>`;
     }
-
     if (videos.length) {
         html += `
             <div class="section">
                 <h2 class="section-title">🎬 Videos</h2>
-                <div class="grid">
-                    ${videos.map(v => renderChannelVideoCard(v)).join('')}
-                </div>
+                <div class="grid">${videos.map(v => renderChannelVideoCard(v)).join('')}</div>
             </div>`;
     }
-
     if (!channels.length && !videos.length) {
         html += `<div class="section"><p style="color:var(--muted)">No results found for "${esc(originalQuery)}".</p><div id="yt-empty-suggestions"></div></div>`;
     }
@@ -819,9 +1085,7 @@ function renderYouTubeChannel(data, channelUrl, channelName) {
     const { channel, videos, has_more } = data;
     const main = document.getElementById('main');
 
-    const backBtn = lastSearchQuery
-        ? `<button class="btn-icon" id="channel-back-btn">← Back to results</button>`
-        : '';
+    const backBtn = lastSearchQuery ? `<button class="btn-icon" id="channel-back-btn">← Back to results</button>` : '';
     const subsLine = channel.followers != null
         ? `${formatCount(channel.followers)} subscribers`
         : 'YouTube channel';
@@ -830,15 +1094,11 @@ function renderYouTubeChannel(data, channelUrl, channelName) {
         <div class="channel-page">
             ${backBtn}
             <div class="artist-header">
-                ${channel.avatar
-                    ? `<img src="${channel.avatar}" class="channel-avatar" alt="">`
-                    : '<div class="img-placeholder channel-avatar"></div>'}
+                ${channel.avatar ? `<img src="${channel.avatar}" class="channel-avatar" alt="">` : '<div class="img-placeholder channel-avatar"></div>'}
                 <div class="artist-meta">
                     <h1>${esc(channel.name || channelName || 'Channel')}</h1>
                     <p>${esc(subsLine)}</p>
-                    ${channel.description
-                        ? `<p class="channel-description">${esc(channel.description.slice(0, 200))}${channel.description.length > 200 ? '…' : ''}</p>`
-                        : ''}
+                    ${channel.description ? `<p class="channel-description">${esc(channel.description.slice(0, 200))}${channel.description.length > 200 ? '…' : ''}</p>` : ''}
                     <div class="artist-actions">
                         <button class="btn-primary" id="dl-channel-top">⬇ Download Top 20</button>
                         <a href="${esc(channelUrl)}" target="_blank" rel="noopener noreferrer"
@@ -848,9 +1108,7 @@ function renderYouTubeChannel(data, channelUrl, channelName) {
             </div>
             <div class="section">
                 <h2 class="section-title">🎬 Videos</h2>
-                <div class="grid" id="channel-videos-grid">
-                    ${videos.map(v => renderChannelVideoCard(v)).join('')}
-                </div>
+                <div class="grid" id="channel-videos-grid">${videos.map(v => renderChannelVideoCard(v)).join('')}</div>
                 <div id="channel-load-more-wrap" style="text-align:center;margin-top:32px">
                     ${has_more
                         ? `<button class="btn-primary" id="channel-load-more">Load more videos</button>`
@@ -865,15 +1123,10 @@ function renderYouTubeChannel(data, channelUrl, channelName) {
     if (backBtnEl) backBtnEl.onclick = () => { if (lastSearchQuery) performSearch(lastSearchQuery); };
 
     main.querySelectorAll('.yt-dl').forEach(btn => {
-        btn.onclick = (ev) => {
-            ev.stopPropagation();
-            downloadYouTube(btn.dataset.url, btn.dataset.title, btn.dataset.channel);
-        };
+        btn.onclick = (ev) => { ev.stopPropagation(); downloadYouTube(btn.dataset.url, btn.dataset.title, btn.dataset.channel); };
     });
-
     const dlTop = document.getElementById('dl-channel-top');
     if (dlTop) dlTop.onclick = () => downloadYouTubeBulk(videos.slice(0, 20), channel.name);
-
     const lmBtn = document.getElementById('channel-load-more');
     if (lmBtn) {
         lmBtn.onclick = () => {
@@ -887,12 +1140,7 @@ function renderYouTubeChannel(data, channelUrl, channelName) {
 }
 
 function renderChannelVideoCard(v) {
-    const item = {
-        provider: 'youtube',
-        title: v.title,
-        artist: v.channel || '',
-        url: v.url || '',
-    };
+    const item = { provider: 'youtube', title: v.title, artist: v.channel || '', url: v.url || '' };
     return `
         <div class="card video-card">
             ${trackCheckboxHTML(item)}
@@ -921,17 +1169,13 @@ function renderMoreChannelVideos(data, channelUrl, channelName) {
     grid.querySelectorAll('.yt-dl').forEach(btn => {
         if (btn.dataset.wired) return;
         btn.dataset.wired = '1';
-        btn.onclick = (ev) => {
-            ev.stopPropagation();
-            downloadYouTube(btn.dataset.url, btn.dataset.title, btn.dataset.channel);
-        };
+        btn.onclick = (ev) => { ev.stopPropagation(); downloadYouTube(btn.dataset.url, btn.dataset.title, btn.dataset.channel); };
     });
 
     const totalNow = grid.children.length;
     wrap.innerHTML = has_more
         ? `<button class="btn-primary" id="channel-load-more">Load more videos</button>`
         : `<p style="color:var(--muted);font-size:13px">End of recent uploads (${totalNow} shown)</p>`;
-
     const lmBtn = document.getElementById('channel-load-more');
     if (lmBtn) {
         lmBtn.onclick = () => {
@@ -945,7 +1189,7 @@ function renderMoreChannelVideos(data, channelUrl, channelName) {
 }
 
 // ============================================================
-// Artist view
+// Artist
 // ============================================================
 async function loadArtist(artistId) {
     const main = document.getElementById('main');
@@ -967,9 +1211,7 @@ function renderArtist(data, related) {
 
     main.innerHTML = `
         <div class="artist-header">
-            ${artist.image
-                ? `<img src="${artist.image}" alt="${esc(artist.name)}">`
-                : '<div class="img-placeholder" style="width:180px;height:180px;border-radius:50%"></div>'}
+            ${artist.image ? `<img src="${artist.image}" alt="${esc(artist.name)}">` : '<div class="img-placeholder" style="width:180px;height:180px;border-radius:50%"></div>'}
             <div class="artist-meta">
                 <h1>${esc(artist.name)}</h1>
                 <p>${artist.followers.toLocaleString()} followers${artist.genres.length ? ' • ' + artist.genres.slice(0, 2).join(', ') : ''}</p>
@@ -980,26 +1222,19 @@ function renderArtist(data, related) {
                 </div>
             </div>
         </div>
-
         <div class="section">
             <h2 class="section-title">🔥 Top ${top_tracks.length} Tracks</h2>
-            <div class="grid">
-                ${top_tracks.map(t => renderTrackCard(t, artist.name)).join('')}
-            </div>
+            <div class="grid">${top_tracks.map(t => renderTrackCard(t, artist.name)).join('')}</div>
         </div>
-
         <div class="section">
             <h2 class="section-title">💿 Albums & Singles</h2>
-            <div class="grid" id="artist-albums-grid">
-                ${albums.map(a => renderAlbumCard(a)).join('')}
-            </div>
+            <div class="grid" id="artist-albums-grid">${albums.map(a => renderAlbumCard(a)).join('')}</div>
             <div id="artist-albums-more" style="text-align:center;margin-top:24px">
                 ${albums_has_more
                     ? `<button class="btn-primary" id="artist-more-albums" data-artist-id="${artist.id}" data-offset="${albums.length}">Load more albums</button>`
                     : ''}
             </div>
         </div>
-
         ${related && related.length ? `
             <div class="section">
                 <h2 class="section-title">🔗 Related Artists</h2>
@@ -1022,7 +1257,10 @@ function renderArtist(data, related) {
         btn.onclick = (ev) => { ev.stopPropagation(); downloadTrack(btn.dataset.title, btn.dataset.artist); };
     });
     main.querySelectorAll('.preview-track').forEach(btn => {
-        btn.onclick = (ev) => { ev.stopPropagation(); playPreview(btn.dataset.url, btn.dataset.title, btn.dataset.artist); };
+        btn.onclick = (ev) => {
+            ev.stopPropagation();
+            Player.playPreview(btn.dataset.url, btn.dataset.title, btn.dataset.artist);
+        };
     });
     main.querySelectorAll('.card[data-album-id]').forEach(card => {
         card.addEventListener('click', (ev) => {
@@ -1068,7 +1306,6 @@ function renderArtist(data, related) {
                 wrap.innerHTML = moreData.has_more
                     ? `<button class="btn-primary" id="artist-more-albums" data-artist-id="${artist.id}" data-offset="${newOffset}">Load more albums</button>`
                     : `<p style="color:var(--muted);font-size:13px">All ${newOffset} releases shown</p>`;
-
                 const newMore = document.getElementById('artist-more-albums');
                 if (newMore) newMore.onclick = moreBtn.onclick;
             } catch (e) {
@@ -1095,12 +1332,7 @@ function renderAlbumCard(a) {
 }
 
 function renderTrackCard(t, artistName) {
-    const item = {
-        provider: 'spotify',
-        title: t.name,
-        artist: artistName,
-        url: null,
-    };
+    const item = { provider: 'spotify', title: t.name, artist: artistName, url: null };
     return `
         <div class="card">
             ${trackCheckboxHTML(item)}
@@ -1122,7 +1354,7 @@ function renderTrackCard(t, artistName) {
 }
 
 // ============================================================
-// Album view
+// Album
 // ============================================================
 async function loadAlbum(albumId) {
     const main = document.getElementById('main');
@@ -1141,9 +1373,7 @@ function renderAlbum(data, albumId) {
 
     main.innerHTML = `
         <div class="artist-header">
-            ${album.cover
-                ? `<img src="${album.cover}" style="border-radius:12px" alt="">`
-                : '<div class="img-placeholder" style="width:180px;height:180px"></div>'}
+            ${album.cover ? `<img src="${album.cover}" style="border-radius:12px" alt="">` : '<div class="img-placeholder" style="width:180px;height:180px"></div>'}
             <div class="artist-meta">
                 <h1>${esc(album.name)}</h1>
                 <p>${esc(album.artist)} • ${album.release_date} • ${album.total_tracks} tracks</p>
@@ -1154,9 +1384,7 @@ function renderAlbum(data, albumId) {
         </div>
         <div class="section">
             <h2 class="section-title">Tracks</h2>
-            <div class="grid" id="album-tracks-grid">
-                ${tracks.map(t => renderAlbumTrackCard(t)).join('')}
-            </div>
+            <div class="grid" id="album-tracks-grid">${tracks.map(t => renderAlbumTrackCard(t)).join('')}</div>
             <div id="album-tracks-more" style="text-align:center;margin-top:24px">
                 ${tracks_has_more
                     ? `<button class="btn-primary" id="album-more-tracks" data-album-id="${albumId}" data-offset="${tracks.length}">Load more tracks</button>`
@@ -1170,7 +1398,7 @@ function renderAlbum(data, albumId) {
         btn.onclick = () => downloadTrack(btn.dataset.title, btn.dataset.artist);
     });
     main.querySelectorAll('.preview-track').forEach(btn => {
-        btn.onclick = () => playPreview(btn.dataset.url, btn.dataset.title, btn.dataset.artist);
+        btn.onclick = () => Player.playPreview(btn.dataset.url, btn.dataset.title, btn.dataset.artist);
     });
 
     const moreBtn = document.getElementById('album-more-tracks');
@@ -1193,7 +1421,7 @@ function renderAlbum(data, albumId) {
                 grid.querySelectorAll('.preview-track').forEach(btn => {
                     if (btn.dataset.wired) return;
                     btn.dataset.wired = '1';
-                    btn.onclick = () => playPreview(btn.dataset.url, btn.dataset.title, btn.dataset.artist);
+                    btn.onclick = () => Player.playPreview(btn.dataset.url, btn.dataset.title, btn.dataset.artist);
                 });
 
                 const wrap = document.getElementById('album-tracks-more');
@@ -1201,7 +1429,6 @@ function renderAlbum(data, albumId) {
                 wrap.innerHTML = more.has_more
                     ? `<button class="btn-primary" id="album-more-tracks" data-album-id="${albumId}" data-offset="${newOffset}">Load more tracks</button>`
                     : `<p style="color:var(--muted);font-size:13px">All ${newOffset} tracks shown</p>`;
-
                 const newMore = document.getElementById('album-more-tracks');
                 if (newMore) newMore.onclick = moreBtn.onclick;
             } catch (e) {
@@ -1209,8 +1436,6 @@ function renderAlbum(data, albumId) {
                 moreBtn.disabled = false;
                 moreBtn.innerHTML = 'Load more tracks';
             }
-
-            Selection.render();
         };
     }
 
@@ -1218,12 +1443,7 @@ function renderAlbum(data, albumId) {
 }
 
 function renderAlbumTrackCard(t) {
-    const item = {
-        provider: 'spotify',
-        title: t.name,
-        artist: t.artists,
-        url: null,
-    };
+    const item = { provider: 'spotify', title: t.name, artist: t.artists, url: null };
     return `
         <div class="card">
             ${trackCheckboxHTML(item)}
@@ -1275,7 +1495,6 @@ function renderLibrary() {
             <h1>Your Library</h1>
             <p>${playlists.length} playlists • ${topArtists.length} top artists • ${recent.length} recently played</p>
         </div>
-
         <div class="section">
             <h2 class="section-title">❤️ Liked Songs</h2>
             <div class="grid">
@@ -1286,7 +1505,6 @@ function renderLibrary() {
                 </div>
             </div>
         </div>
-
         <div class="section">
             <h2 class="section-title">📁 Your Playlists</h2>
             ${playlists.length ? `
@@ -1299,7 +1517,6 @@ function renderLibrary() {
                         </div>`).join('')}
                 </div>` : `<p style="color:var(--muted)">No playlists found.</p>`}
         </div>
-
         <div class="section">
             <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px;flex-wrap:wrap;gap:12px">
                 <h2 class="section-title" style="margin:0">🏆 Your Top Artists</h2>
@@ -1318,12 +1535,9 @@ function renderLibrary() {
                     </div>`).join('')}
             </div>
         </div>
-
         <div class="section">
             <h2 class="section-title">🕒 Recently Played</h2>
-            <div class="grid">
-                ${recent.map(t => renderSearchTrackCard(t)).join('')}
-            </div>
+            <div class="grid">${recent.map(t => renderSearchTrackCard(t)).join('')}</div>
         </div>`;
 
     document.getElementById('liked-songs-card').onclick = () => loadLikedSongs();
@@ -1337,7 +1551,7 @@ function renderLibrary() {
         btn.onclick = (ev) => { ev.stopPropagation(); downloadTrack(btn.dataset.title, btn.dataset.artist); };
     });
     main.querySelectorAll('.preview-track').forEach(btn => {
-        btn.onclick = (ev) => { ev.stopPropagation(); playPreview(btn.dataset.url, btn.dataset.title, btn.dataset.artist); };
+        btn.onclick = (ev) => { ev.stopPropagation(); Player.playPreview(btn.dataset.url, btn.dataset.title, btn.dataset.artist); };
     });
     main.querySelectorAll('.time-range-buttons .btn-icon').forEach(btn => {
         btn.onclick = async () => {
@@ -1387,9 +1601,7 @@ async function loadPlaylist(playlistId) {
             </div>
             <div class="section">
                 <h2 class="section-title">Tracks</h2>
-                <div class="grid">
-                    ${tracks.map(t => renderSearchTrackCard(t)).join('')}
-                </div>
+                <div class="grid">${tracks.map(t => renderSearchTrackCard(t)).join('')}</div>
             </div>`;
 
         document.getElementById('playlist-back').onclick = () => loadLibrary();
@@ -1401,7 +1613,7 @@ async function loadPlaylist(playlistId) {
             btn.onclick = (ev) => { ev.stopPropagation(); downloadTrack(btn.dataset.title, btn.dataset.artist); };
         });
         main.querySelectorAll('.preview-track').forEach(btn => {
-            btn.onclick = (ev) => { ev.stopPropagation(); playPreview(btn.dataset.url, btn.dataset.title, btn.dataset.artist); };
+            btn.onclick = (ev) => { ev.stopPropagation(); Player.playPreview(btn.dataset.url, btn.dataset.title, btn.dataset.artist); };
         });
 
         Selection.render();
@@ -1431,9 +1643,7 @@ async function loadLikedSongs() {
             </div>
             <div class="section">
                 <h2 class="section-title">Tracks</h2>
-                <div class="grid">
-                    ${tracks.map(t => renderSearchTrackCard(t)).join('')}
-                </div>
+                <div class="grid">${tracks.map(t => renderSearchTrackCard(t)).join('')}</div>
             </div>`;
 
         document.getElementById('liked-back').onclick = () => loadLibrary();
@@ -1445,7 +1655,7 @@ async function loadLikedSongs() {
             btn.onclick = (ev) => { ev.stopPropagation(); downloadTrack(btn.dataset.title, btn.dataset.artist); };
         });
         main.querySelectorAll('.preview-track').forEach(btn => {
-            btn.onclick = (ev) => { ev.stopPropagation(); playPreview(btn.dataset.url, btn.dataset.title, btn.dataset.artist); };
+            btn.onclick = (ev) => { ev.stopPropagation(); Player.playPreview(btn.dataset.url, btn.dataset.title, btn.dataset.artist); };
         });
 
         Selection.render();
@@ -1520,11 +1730,7 @@ async function downloadYouTube(url, title, channel) {
 
 async function downloadYouTubeBulk(videos, channelName) {
     if (!videos.length) { toast('No videos to download', 'error'); return; }
-    const items = videos.map(v => ({
-        url: v.url,
-        title: v.title,
-        artist: v.channel || channelName,
-    }));
+    const items = videos.map(v => ({ url: v.url, title: v.title, artist: v.channel || channelName }));
     try {
         const r = await api('/api/youtube/download-bulk', {
             method: 'POST',
@@ -1537,7 +1743,7 @@ async function downloadYouTubeBulk(videos, channelName) {
 }
 
 // ============================================================
-// History view
+// History
 // ============================================================
 async function loadHistory(statusFilter = '') {
     const main = document.getElementById('main');
@@ -1562,27 +1768,13 @@ function renderHistory(jobs, stats, statusFilter) {
             <h1>Download History</h1>
             <p>${jobs.length} job${jobs.length !== 1 ? 's' : ''} shown</p>
         </div>
-
         <div class="section">
             <div class="history-stats">
-                <div class="stat-card">
-                    <div class="stat-value">${stats.total_jobs}</div>
-                    <div class="stat-label">Total jobs</div>
-                </div>
-                <div class="stat-card">
-                    <div class="stat-value">${formatCount(stats.completed_tracks)}</div>
-                    <div class="stat-label">Tracks downloaded</div>
-                </div>
-                <div class="stat-card ${stats.failed_tracks > 0 ? 'stat-danger' : ''}">
-                    <div class="stat-value">${formatCount(stats.failed_tracks)}</div>
-                    <div class="stat-label">Failed tracks</div>
-                </div>
-                <div class="stat-card">
-                    <div class="stat-value">${formatBytes(stats.storage_bytes)}</div>
-                    <div class="stat-label">On disk</div>
-                </div>
+                <div class="stat-card"><div class="stat-value">${stats.total_jobs}</div><div class="stat-label">Total jobs</div></div>
+                <div class="stat-card"><div class="stat-value">${formatCount(stats.completed_tracks)}</div><div class="stat-label">Tracks downloaded</div></div>
+                <div class="stat-card ${stats.failed_tracks > 0 ? 'stat-danger' : ''}"><div class="stat-value">${formatCount(stats.failed_tracks)}</div><div class="stat-label">Failed tracks</div></div>
+                <div class="stat-card"><div class="stat-value">${formatBytes(stats.storage_bytes)}</div><div class="stat-label">On disk</div></div>
             </div>
-
             <div class="history-toolbar">
                 <div class="filter-buttons">
                     <button class="btn-icon ${!statusFilter ? 'active' : ''}" data-filter="">All</button>
@@ -1592,7 +1784,6 @@ function renderHistory(jobs, stats, statusFilter) {
                 </div>
                 <button class="btn-icon" id="history-clear-all" style="color:var(--danger)">Clear all history</button>
             </div>
-
             ${jobs.length ? `
                 <div class="history-list">
                     ${jobs.map(j => `
@@ -1620,7 +1811,6 @@ function renderHistory(jobs, stats, statusFilter) {
     main.querySelectorAll('.filter-buttons .btn-icon').forEach(b => {
         b.onclick = () => loadHistory(b.dataset.filter);
     });
-
     main.querySelectorAll('.history-retry').forEach(b => {
         b.onclick = async () => {
             try {
@@ -1631,7 +1821,6 @@ function renderHistory(jobs, stats, statusFilter) {
             } catch (e) { toast(`Error: ${e.message}`, 'error'); }
         };
     });
-
     main.querySelectorAll('.history-delete').forEach(b => {
         b.onclick = async () => {
             if (!confirm('Delete this job from history?')) return;
@@ -1641,7 +1830,6 @@ function renderHistory(jobs, stats, statusFilter) {
             } catch (e) { toast(`Error: ${e.message}`, 'error'); }
         };
     });
-
     const clearBtn = document.getElementById('history-clear-all');
     if (clearBtn) {
         clearBtn.onclick = async () => {
@@ -1655,7 +1843,7 @@ function renderHistory(jobs, stats, statusFilter) {
 }
 
 // ============================================================
-// Settings view
+// Settings
 // ============================================================
 async function loadSettingsView() {
     const main = document.getElementById('main');
@@ -1702,7 +1890,6 @@ function renderSettings() {
                     </select>
                 </div>
             </div>
-
             <div class="settings-section">
                 <h2 class="section-title">Behavior</h2>
                 <div class="settings-row">
@@ -1811,6 +1998,7 @@ function renderJobs(jobs) {
             && !['pending', 'downloading'].includes(j.status)
             && j.status !== 'cancelled') {
             notifyCompletion(j);
+            if (j.status === 'completed' && activeTab === 'music') loadMyMusic();
         }
         jobStateCache[j.id] = j.status;
     });
@@ -1821,29 +2009,20 @@ function renderJobs(jobs) {
         return;
     }
     list.innerHTML = jobs.map(j => {
-        const badgeClass = j.provider === 'youtube'
-            ? 'job-badge youtube'
-            : `job-badge ${j.status}`;
+        const badgeClass = j.provider === 'youtube' ? 'job-badge youtube' : `job-badge ${j.status}`;
         return `
             <div class="job">
                 <div class="job-top">
                     <div class="job-label" title="${esc(j.label)}">${esc(j.label)}</div>
                     <span class="${badgeClass}">${esc(j.provider === 'youtube' ? 'YouTube' : j.status)}</span>
                 </div>
-                <div class="job-progress">
-                    <div class="job-progress-bar" style="width:${j.progress}%"></div>
-                </div>
+                <div class="job-progress"><div class="job-progress-bar" style="width:${j.progress}%"></div></div>
                 <div class="job-current">
-                    ${j.current
-                        ? '⬇ ' + esc(j.current)
-                        : `${j.completed}/${j.total} done${j.failed ? ` • ${j.failed} failed` : ''}`}
+                    ${j.current ? '⬇ ' + esc(j.current) : `${j.completed}/${j.total} done${j.failed ? ` • ${j.failed} failed` : ''}`}
                 </div>
-                ${['pending', 'downloading'].includes(j.status)
-                    ? `<button class="job-cancel" data-id="${j.id}">Cancel</button>`
-                    : ''}
+                ${['pending', 'downloading'].includes(j.status) ? `<button class="job-cancel" data-id="${j.id}">Cancel</button>` : ''}
             </div>`;
     }).join('');
-
     list.querySelectorAll('.job-cancel').forEach(b => {
         b.onclick = async () => {
             await fetch(`/api/downloads/${b.dataset.id}/cancel`, { method: 'POST' });
@@ -1857,27 +2036,10 @@ document.getElementById('panel-toggle').onclick = () => {
 };
 
 // ============================================================
-// Preview player
-// ============================================================
-function playPreview(url, title, artist) {
-    if (currentPreview) currentPreview.remove();
-    const bar = el(`
-        <div class="preview-bar">
-            <div style="font-weight:600;font-size:12px">${esc(artist)} — ${esc(title)}</div>
-            <audio controls autoplay src="${url}"></audio>
-        </div>`);
-    document.body.appendChild(bar);
-    currentPreview = bar;
-    bar.querySelector('audio').addEventListener('ended', () => {
-        bar.remove();
-        currentPreview = null;
-    });
-}
-
-// ============================================================
 // Init
 // ============================================================
 (async () => {
+    Player.init();
     await Promise.all([checkAuth(), loadSettings()]);
     refreshDownloads();
     if (currentSettings?.browser_notifications) requestNotificationPermission();

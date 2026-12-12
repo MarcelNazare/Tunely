@@ -1,6 +1,7 @@
 import os
 import logging
-from flask import Flask, render_template, request, jsonify, redirect, url_for
+from flask import Flask, render_template, request, jsonify, redirect, url_for, abort
+import mimetypes
 from dotenv import load_dotenv
 from spotdl import Spotdl
 
@@ -435,6 +436,126 @@ def api_stats():
         "storage_bytes": size,
     })
 
+# ---------------- Local Files & Library ----------------
+
+AUDIO_EXTENSIONS = {".mp3", ".m4a", ".flac", ".opus", ".wav", ".ogg"}
+
+
+def _scan_local_tracks():
+    """Walk DOWNLOAD_DIR and return structured metadata for every audio file."""
+    if not os.path.isdir(DOWNLOAD_DIR):
+        return []
+
+    tracks = []
+    for root, _, files in os.walk(DOWNLOAD_DIR):
+        for f in files:
+            if os.path.splitext(f)[1].lower() not in AUDIO_EXTENSIONS:
+                continue
+
+            full = os.path.join(root, f)
+            rel = os.path.relpath(full, DOWNLOAD_DIR).replace("\\", "/")
+            parts = rel.split("/")
+
+            if parts[0] == "YouTube" and len(parts) >= 2:
+                provider = "youtube"
+                artist = parts[1] if len(parts) > 2 else "YouTube"
+                album = None
+                raw_title = os.path.splitext(parts[-1])[0]
+                track_num = None
+            elif len(parts) >= 2:
+                provider = "spotify"
+                artist = parts[0]
+                album = parts[1] if len(parts) > 2 else None
+                raw_title = os.path.splitext(parts[-1])[0]
+                # Strip leading "01. " from track number
+                if ". " in raw_title and raw_title.split(". ")[0].isdigit():
+                    track_num = int(raw_title.split(". ")[0])
+                    raw_title = ". ".join(raw_title.split(". ")[1:])
+                else:
+                    track_num = None
+            else:
+                provider = "unknown"
+                artist = "Unknown"
+                album = None
+                raw_title = os.path.splitext(f)[0]
+                track_num = None
+
+            try:
+                stat = os.stat(full)
+            except OSError:
+                continue
+
+            tracks.append({
+                "path": rel,
+                "title": raw_title,
+                "artist": artist,
+                "album": album,
+                "provider": provider,
+                "track_number": track_num,
+                "size": stat.st_size,
+                "mtime": stat.st_mtime,
+            })
+
+    tracks.sort(key=lambda t: (
+        t["artist"].lower(),
+        t["album"] or "",
+        t["track_number"] if t["track_number"] is not None else 999,
+        t["title"].lower(),
+    ))
+    return tracks
+
+
+@app.route("/api/local/tracks")
+def api_local_tracks():
+    try:
+        return jsonify(_scan_local_tracks())
+    except Exception as e:
+        logger.error(f"/api/local/tracks failed: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/files/<path:filepath>")
+def serve_file(filepath):
+    """Serve a downloaded file. Prevents path traversal. Supports range requests."""
+    base = os.path.realpath(DOWNLOAD_DIR)
+    safe = os.path.realpath(os.path.join(base, filepath))
+    if not (safe == base or safe.startswith(base + os.sep)):
+        abort(403)
+    if not os.path.isfile(safe):
+        abort(404)
+    return send_from_directory(
+        DOWNLOAD_DIR, filepath,
+        mimetype=mimetypes.guess_type(filepath)[0] or "audio/mpeg",
+        conditional=True,   # enables HTTP range requests (needed for seeking)
+    )
+
+
+@app.route("/api/local/track", methods=["DELETE"])
+def api_local_track_delete():
+    filepath = request.args.get("path", "").strip()
+    if not filepath:
+        return jsonify({"error": "path required"}), 400
+
+    base = os.path.realpath(DOWNLOAD_DIR)
+    safe = os.path.realpath(os.path.join(base, filepath))
+    if not safe.startswith(base + os.sep):
+        return jsonify({"error": "invalid path"}), 403
+    if not os.path.isfile(safe):
+        return jsonify({"error": "not found"}), 404
+
+    try:
+        os.remove(safe)
+        # Clean up empty parent dirs
+        parent = os.path.dirname(safe)
+        while parent != base and os.path.isdir(parent) and not os.listdir(parent):
+            os.rmdir(parent)
+            parent = os.path.dirname(parent)
+        return jsonify({"deleted": True})
+    except Exception as e:
+        return jsonify({"error": str(e)}), 500    
+
+
+    
 
 if __name__ == "__main__":
     app.run(debug=True, port=5000, threaded=True)
