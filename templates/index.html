@@ -69,7 +69,12 @@
         </div>
     </div>
 </div>
-
+<div id="selection-bar" class="selection-bar" style="display:none">
+    <span id="selection-count">0 selected</span>
+    <button id="select-all-btn" class="btn-icon">Select all</button>
+    <button id="clear-selection-btn" class="btn-icon">Clear</button>
+    <button id="download-selected-btn" class="btn-primary">⬇ Download</button>
+</div>
 <div id="toasts"></div>
 
 <script src="{{ url_for('static', filename='app.js') }}"></script>

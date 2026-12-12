@@ -10,7 +10,7 @@ let activeTab = "spotify";
 let lastSearchQuery = "";
 let libraryCache = null;
 let currentSettings = null;
-let jobStateCache = {};        // { job_id: previous_status }
+let jobStateCache = {};
 let gPending = false;
 let gTimer = null;
 
@@ -24,11 +24,7 @@ const el = (html) => {
 };
 
 const esc = (s) => String(s).replace(/[&<>"']/g, c => ({
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#39;'
+    '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'
 }[c]));
 
 function toast(message, type = 'info') {
@@ -77,6 +73,150 @@ function formatRelative(iso) {
     if (diff < 604800) return Math.floor(diff / 86400) + 'd ago';
     return new Date(iso).toLocaleDateString();
 }
+
+// ============================================================
+// Selection — multi-select for bulk download
+// ============================================================
+const Selection = {
+    items: new Map(),
+
+    key(item) {
+        return `${item.provider || 'spotify'}::${item.title || ''}::${item.artist || ''}::${item.url || ''}`;
+    },
+    has(item) { return this.items.has(this.key(item)); },
+    toggle(item) {
+        const k = this.key(item);
+        if (this.items.has(k)) this.items.delete(k);
+        else this.items.set(k, item);
+        this.render();
+    },
+    clear() {
+        this.items.clear();
+        this.render();
+    },
+    size() { return this.items.size; },
+    list() { return Array.from(this.items.values()); },
+
+    render() {
+        const bar = document.getElementById('selection-bar');
+        if (!bar) return;
+        const n = this.items.size;
+
+        if (n === 0) {
+            bar.style.display = 'none';
+            document.body.classList.remove('has-selection');
+        } else {
+            bar.style.display = 'flex';
+            document.body.classList.add('has-selection');
+            document.getElementById('selection-count').textContent =
+                `${n} track${n !== 1 ? 's' : ''} selected`;
+            document.getElementById('download-selected-btn').textContent =
+                `⬇ Download ${n} track${n !== 1 ? 's' : ''}`;
+        }
+
+        document.querySelectorAll('.track-checkbox').forEach(cb => {
+            const item = {
+                provider: cb.dataset.provider || 'spotify',
+                title: cb.dataset.title,
+                artist: cb.dataset.artist,
+                url: cb.dataset.url || null,
+            };
+            const checked = this.has(item);
+            cb.checked = checked;
+            cb.closest('.card')?.classList.toggle('selected', checked);
+        });
+    },
+};
+
+/** Generate the checkbox label for a track card. */
+function trackCheckboxHTML(item) {
+    const checked = Selection.has(item) ? 'checked' : '';
+    return `
+        <label class="track-select" aria-label="Select ${esc(item.title || '')}">
+            <input type="checkbox" class="track-checkbox"
+                   data-provider="${esc(item.provider || 'spotify')}"
+                   data-title="${esc(item.title || '')}"
+                   data-artist="${esc(item.artist || '')}"
+                   data-url="${esc(item.url || '')}"
+                   ${checked}>
+            <span class="checkmark"></span>
+        </label>`;
+}
+
+// Delegated change handler for all checkboxes
+document.addEventListener('change', (e) => {
+    if (!e.target.classList.contains('track-checkbox')) return;
+    const cb = e.target;
+    Selection.toggle({
+        provider: cb.dataset.provider || 'spotify',
+        title: cb.dataset.title,
+        artist: cb.dataset.artist,
+        url: cb.dataset.url || null,
+    });
+});
+
+// Selection bar buttons
+document.addEventListener('DOMContentLoaded', () => {
+    const selectAll = document.getElementById('select-all-btn');
+    const clearBtn = document.getElementById('clear-selection-btn');
+    const dlBtn = document.getElementById('download-selected-btn');
+
+    if (selectAll) selectAll.onclick = () => {
+        document.querySelectorAll('.track-checkbox').forEach(cb => {
+            const item = {
+                provider: cb.dataset.provider || 'spotify',
+                title: cb.dataset.title,
+                artist: cb.dataset.artist,
+                url: cb.dataset.url || null,
+            };
+            if (!Selection.has(item)) Selection.toggle(item);
+        });
+    };
+    if (clearBtn) clearBtn.onclick = () => Selection.clear();
+    if (dlBtn) dlBtn.onclick = async () => {
+        const items = Selection.list();
+        if (!items.length) return;
+
+        const spotify = items.filter(i => i.provider === 'spotify');
+        const youtube = items.filter(i => i.provider === 'youtube');
+        let anySuccess = false;
+
+        if (spotify.length) {
+            try {
+                const r = await api('/api/download/bulk', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        items: spotify.map(i => ({ title: i.title, artist: i.artist })),
+                        label: `${spotify.length} selected track${spotify.length !== 1 ? 's' : ''}`,
+                    }),
+                });
+                toast(`Queued ${r.count} Spotify tracks.`);
+                anySuccess = true;
+            } catch (e) { toast(`Spotify error: ${e.message}`, 'error'); }
+        }
+
+        if (youtube.length) {
+            try {
+                const r = await api('/api/youtube/download-bulk', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        items: youtube.map(i => ({ url: i.url, title: i.title, artist: i.artist })),
+                        label: `${youtube.length} selected video${youtube.length !== 1 ? 's' : ''}`,
+                    }),
+                });
+                toast(`Queued ${r.count} YouTube videos.`);
+                anySuccess = true;
+            } catch (e) { toast(`YouTube error: ${e.message}`, 'error'); }
+        }
+
+        if (anySuccess) {
+            Selection.clear();
+            startPolling();
+        }
+    };
+});
 
 // ============================================================
 // Search History (localStorage)
@@ -167,12 +307,11 @@ async function checkAuth() {
 }
 
 // ============================================================
-// Settings load
+// Settings
 // ============================================================
 async function loadSettings() {
-    try {
-        currentSettings = await api('/api/settings');
-    } catch {
+    try { currentSettings = await api('/api/settings'); }
+    catch {
         currentSettings = {
             format: 'mp3', quality: '320k', max_workers: 2,
             browser_notifications: true, auto_retry_failed: true,
@@ -335,7 +474,6 @@ search.addEventListener('input', () => {
                     api(`/api/youtube/suggest?q=${encodeURIComponent(q)}`).catch(() => []),
                 ]);
                 const html = [];
-
                 if (Array.isArray(videos) && videos.length) {
                     html.push(...videos.map(r => `
                         <div class="suggestion yt-suggestion"
@@ -347,7 +485,6 @@ search.addEventListener('input', () => {
                             </div>
                         </div>`));
                 }
-
                 if (Array.isArray(textSuggestions) && textSuggestions.length) {
                     const filtered = textSuggestions.filter(s => s.toLowerCase() !== q.toLowerCase()).slice(0, 4);
                     if (filtered.length) {
@@ -362,7 +499,6 @@ search.addEventListener('input', () => {
                             </div>`));
                     }
                 }
-
                 if (!html.length) { suggestionsBox.classList.remove('show'); return; }
                 suggestionsBox.innerHTML = html.join('');
                 suggestionsBox.classList.add('show');
@@ -533,11 +669,20 @@ function renderSearchResults(originalQuery, data) {
     main.querySelectorAll('.preview-track').forEach(btn => {
         btn.onclick = (ev) => { ev.stopPropagation(); playPreview(btn.dataset.url, btn.dataset.title, btn.dataset.artist); };
     });
+
+    Selection.render();
 }
 
 function renderSearchTrackCard(t) {
+    const item = {
+        provider: 'spotify',
+        title: t.name,
+        artist: t.artist_names,
+        url: null,
+    };
     return `
         <div class="card">
+            ${trackCheckboxHTML(item)}
             ${t.cover ? `<img src="${t.cover}" loading="lazy" alt="">` : '<div class="img-placeholder"></div>'}
             <h3 title="${esc(t.name)}">${esc(t.name)}</h3>
             <div class="sub" title="${esc(t.artist_names)}">${esc(t.artist_names)} • ${formatMs(t.duration_ms)}</div>
@@ -599,18 +744,7 @@ function renderYouTubeResults(originalQuery, data) {
             <div class="section">
                 <h2 class="section-title">🎬 Videos</h2>
                 <div class="grid">
-                    ${videos.map(r => `
-                        <div class="card video-card">
-                            ${r.thumbnail ? `<img src="${r.thumbnail}" loading="lazy" alt="">` : '<div class="img-placeholder"></div>'}
-                            <h3 title="${esc(r.title)}">${esc(r.title)}</h3>
-                            <div class="sub" title="${esc(r.channel)}">${esc(r.channel)} • ${formatDuration(r.duration)}</div>
-                            <div class="card-actions">
-                                <button class="btn-icon yt-dl"
-                                        data-url="${esc(r.url)}"
-                                        data-title="${esc(r.title)}"
-                                        data-channel="${esc(r.channel)}">⬇ Download</button>
-                            </div>
-                        </div>`).join('')}
+                    ${videos.map(v => renderChannelVideoCard(v)).join('')}
                 </div>
             </div>`;
     }
@@ -665,6 +799,8 @@ function renderYouTubeResults(originalQuery, data) {
             })
             .catch(() => {});
     }
+
+    Selection.render();
 }
 
 async function loadYouTubeChannel(channelUrl, channelName, offset = 0, append = false) {
@@ -746,11 +882,20 @@ function renderYouTubeChannel(data, channelUrl, channelName) {
             loadYouTubeChannel(channelUrl, channel.name, videos.length, true);
         };
     }
+
+    Selection.render();
 }
 
 function renderChannelVideoCard(v) {
+    const item = {
+        provider: 'youtube',
+        title: v.title,
+        artist: v.channel || '',
+        url: v.url || '',
+    };
     return `
         <div class="card video-card">
+            ${trackCheckboxHTML(item)}
             ${v.thumbnail ? `<img src="${v.thumbnail}" loading="lazy" alt="">` : '<div class="img-placeholder"></div>'}
             <h3 title="${esc(v.title)}">${esc(v.title)}</h3>
             <div class="sub">${esc(v.channel || '')}${v.channel ? ' • ' : ''}${formatDuration(v.duration)}</div>
@@ -795,6 +940,8 @@ function renderMoreChannelVideos(data, channelUrl, channelName) {
             loadYouTubeChannel(channelUrl, channelName, totalNow, true);
         };
     }
+
+    Selection.render();
 }
 
 // ============================================================
@@ -879,7 +1026,7 @@ function renderArtist(data, related) {
     });
     main.querySelectorAll('.card[data-album-id]').forEach(card => {
         card.addEventListener('click', (ev) => {
-            if (ev.target.closest('.dl-album')) return;
+            if (ev.target.closest('.dl-album') || ev.target.closest('.track-select')) return;
             loadAlbum(card.dataset.albumId);
         });
     });
@@ -931,6 +1078,8 @@ function renderArtist(data, related) {
             }
         };
     }
+
+    Selection.render();
 }
 
 function renderAlbumCard(a) {
@@ -946,8 +1095,15 @@ function renderAlbumCard(a) {
 }
 
 function renderTrackCard(t, artistName) {
+    const item = {
+        provider: 'spotify',
+        title: t.name,
+        artist: artistName,
+        url: null,
+    };
     return `
         <div class="card">
+            ${trackCheckboxHTML(item)}
             ${t.cover ? `<img src="${t.cover}" loading="lazy" alt="">` : '<div class="img-placeholder"></div>'}
             <h3 title="${esc(t.name)}">${esc(t.name)}</h3>
             <div class="sub">${esc(t.album)} • ${formatMs(t.duration_ms)}</div>
@@ -1053,13 +1209,24 @@ function renderAlbum(data, albumId) {
                 moreBtn.disabled = false;
                 moreBtn.innerHTML = 'Load more tracks';
             }
+
+            Selection.render();
         };
     }
+
+    Selection.render();
 }
 
 function renderAlbumTrackCard(t) {
+    const item = {
+        provider: 'spotify',
+        title: t.name,
+        artist: t.artists,
+        url: null,
+    };
     return `
         <div class="card">
+            ${trackCheckboxHTML(item)}
             <h3>${t.track_number}. ${esc(t.name)}</h3>
             <div class="sub">${formatMs(t.duration_ms)}</div>
             <div class="card-actions">
@@ -1194,6 +1361,8 @@ function renderLibrary() {
             } catch (e) { toast(`Error: ${e.message}`, 'error'); }
         };
     });
+
+    Selection.render();
 }
 
 async function loadPlaylist(playlistId) {
@@ -1234,6 +1403,8 @@ async function loadPlaylist(playlistId) {
         main.querySelectorAll('.preview-track').forEach(btn => {
             btn.onclick = (ev) => { ev.stopPropagation(); playPreview(btn.dataset.url, btn.dataset.title, btn.dataset.artist); };
         });
+
+        Selection.render();
     } catch (e) {
         main.innerHTML = `<div class="hero"><p style="color:var(--danger)">Error: ${esc(e.message)}</p></div>`;
     }
@@ -1276,6 +1447,8 @@ async function loadLikedSongs() {
         main.querySelectorAll('.preview-track').forEach(btn => {
             btn.onclick = (ev) => { ev.stopPropagation(); playPreview(btn.dataset.url, btn.dataset.title, btn.dataset.artist); };
         });
+
+        Selection.render();
     } catch (e) {
         main.innerHTML = `<div class="hero"><p style="color:var(--danger)">Error: ${esc(e.message)}</p></div>`;
     }
@@ -1634,12 +1807,9 @@ async function refreshDownloads() {
 function renderJobs(jobs) {
     jobs.forEach(j => {
         const prev = jobStateCache[j.id];
-        if (
-            prev
-            && ['pending', 'downloading'].includes(prev)
+        if (prev && ['pending', 'downloading'].includes(prev)
             && !['pending', 'downloading'].includes(j.status)
-            && j.status !== 'cancelled'
-        ) {
+            && j.status !== 'cancelled') {
             notifyCompletion(j);
         }
         jobStateCache[j.id] = j.status;
