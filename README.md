@@ -2,29 +2,31 @@
 
 ![Tunely UI Snapshot](public/tunely-snapshot.jpeg)
 
-
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
 [![Python 3.9+](https://img.shields.io/badge/python-3.9+-blue.svg)](https://www.python.org/downloads/)
 [![Flask](https://img.shields.io/badge/Flask-3.0.3-green.svg)](https://flask.palletsprojects.com/)
 [![yt-dlp](https://img.shields.io/badge/yt--dlp-2026.3+-red.svg)](https://github.com/yt-dlp/yt-dlp)
+[![spotDL](https://img.shields.io/badge/spotDL-4.4.3-orange.svg)](https://spotdl.readthedocs.io/)
 
 > **Search Spotify. Explore YouTube. Download both.**
 >
-> A dual-source music discovery and downloader — browse artist catalogues, albums, and YouTube channels inside a single dark-themed web app, then queue metadata-rich 320 kbps MP3s with one click.
+> A dual-source music discovery and downloader — browse artist catalogues, albums, playlists, and YouTube channels inside a single dark-themed web app, then queue metadata-rich MP3s with one click.
 
-Tunely is a local Flask app that sits between your browser, the **Spotify Web API**, and **YouTube** (via `yt-dlp`). It combines discovery (autocomplete, top-100 tracks, discographies, channel catalogues), playback (30-second Spotify previews), and downloading (background job queue with live progress) into a single interface.
+Tunely is a local Flask app that sits between your browser, the **Spotify Web API**, and **YouTube** (via `yt-dlp`). It combines discovery (autocomplete, top-100 tracks, discographies, channel catalogues, your own library), playback (30-second Spotify previews), and downloading (background job queue with persistent history) into a single interface.
 
 Downloads land on your filesystem fully tagged — title, artist, album, year, and embedded cover art — organized as `downloads/{artist}/{album}/{track}.mp3` for Spotify and `downloads/YouTube/{channel}/{title}.mp3` for YouTube.
 
 **Key capabilities at a glance:**
 
-| Discover | Download | Infrastructure |
+| Discover | Download | Manage |
 |---|---|---|
-| 🎤 Artist profiles + top 100 tracks | ⬇ Single tracks, albums, artist top-N | 🧵 Background thread pool |
-| 💿 Album tracklists | ⬇ YouTube videos and channel bulk | 📊 Live progress + cancellation |
-| 📺 YouTube channels + videos | ⬇ 320 kbps MP3 + embedded art | ⚡ 3-layer caching |
-| 🔍 Live autocomplete, both sources | 🎯 Smart artist-matching on Spotify | 🩹 Typo-tolerant YouTube search |
-| ▶ 30-second previews | 🔁 One auto-retry per track | 🐳 Docker + cross-platform install |
+| 🎤 Artist profiles + top 100 tracks | ⬇ Single tracks, albums, artist top-N | 💾 Persistent history (SQLite) |
+| 💿 Album tracklists with pagination | ⬇ YouTube videos and channel bulk | 🔁 Retry failed jobs |
+| 📺 YouTube channels + videos | ✅ Multi-select for bulk download | ⚙️ Format + quality settings |
+| 📁 Playlists, Liked Songs, Top Artists | 🎯 Smart artist-matching on Spotify | 📊 Stats dashboard |
+| 🔍 Live autocomplete, both sources | 🖼 320 kbps MP3 + embedded art | 🔔 Desktop notifications |
+| ▶ 30-second Spotify previews | 🔁 Auto-retry per track (configurable) | ⌨️ Keyboard shortcuts |
+| 🩹 Typo-tolerant search (both sources) | 🧵 Non-blocking background queue | 🕒 Search history |
 
 ---
 
@@ -41,11 +43,12 @@ Downloads land on your filesystem fully tagged — title, artist, album, year, a
 
 - [Features](#-features)
 - [Tech Stack](#-tech-stack)
-.spotify_cache- [Prerequisites](#-prerequisites)
+- [Prerequisites](#-prerequisites)
 - [Installation](#-installation)
 - [Configuration](#-configuration)
 - [Running the App](#-running-the-app)
 - [Usage Guide](#-usage-guide)
+- [Keyboard Shortcuts](#-keyboard-shortcuts)
 - [Project Structure](#-project-structure)
 - [API Reference](#-api-reference)
 - [How It Works](#-how-it-works)
@@ -58,28 +61,60 @@ Downloads land on your filesystem fully tagged — title, artist, album, year, a
 
 ## ✨ Features
 
-### Discovery
-- 🔍 **Live autocomplete** — instant suggestions for both artists and tracks as you type (debounced, rate-limit friendly)
-- 🎤 **Artist profiles** — photo, follower count, genres, and full discography
-- 🔥 **Top 100 tracks** — ranked by Spotify popularity, with a strict primary-artist filter so features/collabs don't pollute the results
-- 💿 **Album drill-down** — click any album to browse its tracklist with durations
+### Discovery — Spotify
+- 🔍 **Live autocomplete** — instant suggestions for artists and tracks as you type (debounced, rate-limit friendly)
+- 🎤 **Artist profiles** — photo, follower count, genres, and full discography with **paginated albums**
+- 🔥 **Top 100 tracks** — ranked by Spotify popularity with a strict primary-artist filter
+- 💿 **Album drill-down** — full tracklist with durations, previews, and **pagination for 50+ track compilations**
+- 🔗 **Related artists** — discovery grid on every artist page
+- 🩹 **Typo recovery** — `chris browm` auto-corrects via word fallback + edit distance, with a "Search original anyway" escape hatch
+
+### Discovery — YouTube
+- 🔍 **Live autocomplete** — video suggestions + text suggestions from YouTube's own suggest API
+- 📺 **Channel catalogues** — click a channel card to browse its `/videos` tab **inside the app**, with pagination
+- 🎬 **Video search** — full results page with channels and videos side by side
+- 🩹 **Typo recovery** — three-stage fallback: original → YouTube suggest → longest-word search
+
+### Library (requires Spotify login)
+- 📁 **Your playlists** — browse and download any playlist
+- ❤️ **Liked Songs** — special visual card with full track list
+- 🏆 **Your top artists** — with time-range selector (4 weeks / 6 months / all time)
+- 🕒 **Recently played** — last 20 tracks with one-click re-download
 
 ### Playback
-- ▶ **30-second previews** — native `<audio>` player for any track that has a Spotify preview URL
+- ▶ **30-second previews** — native `<audio>` player for any track with a preview URL
 
 ### Downloads
-- ⬇️ **Multiple scopes** — download a single track, an artist's top N tracks (20 / 50 / 100), or a full album
+- ⬇️ **Multiple scopes** — single track, artist top-N (20/50/100), full album, full playlist, Liked Songs, YouTube channel top-20, YouTube video
+- ✅ **Multi-select** — checkboxes on every card, sticky "Download N selected" bar, **mixes Spotify and YouTube** in one action
 - 🧵 **Non-blocking queue** — downloads run in a background `ThreadPoolExecutor`; the UI never freezes
 - 📊 **Live progress** — per-job progress bar, currently downloading track, per-track error log
 - ❌ **Cancellation** — abort any in-flight job
-- 🔁 **Automatic retry** — every track gets one retry before being marked failed
-- 🎯 **Smart matching** — results are verified against the requested artist to avoid wrong downloads
-- 🖼 **Rich metadata** — every file gets 320 kbps MP3 encoding, ID3 tags, and embedded cover art via FFmpeg
-- 📁 **Organized output** — saved as `downloads/{artist}/{album}/{track-number}. {title}.mp3`
+- 🔁 **Auto-retry** — failed items retry once automatically (configurable)
+- 🎯 **Smart matching** — Spotify results verified against the primary artist to avoid wrong downloads
+- 🖼 **Rich metadata** — MP3 (or M4A/FLAC/Opus), ID3 tags, embedded cover art via FFmpeg
+- 📁 **Organized output** — `downloads/{artist}/{album}/{track}.mp3` or `downloads/YouTube/{channel}/{title}.mp3`
+
+### History & Persistence
+- 💾 **SQLite-backed** — job history survives server restarts
+- 🔁 **Retry any past job** — one-click re-queue from the History view
+- 🛟 **Interrupted job recovery** — in-flight jobs marked as `interrupted` on startup, with retry
+- 📊 **Stats dashboard** — total jobs, completed/failed tracks, disk usage
+- 🗑 **Filtering & cleanup** — filter by status, delete individual jobs, or clear all history
+
+### Settings
+- 🎚 **Format** — MP3, M4A, FLAC, or Opus
+- 🎚 **Quality** — 128k / 192k / 256k / 320k (for MP3)
+- 🧵 **Concurrent downloads** — 1-5 workers
+- 🔁 **Auto-retry** toggle
+- 🔔 **Browser notifications** toggle
 
 ### Infrastructure
-- ⚡ **TTL caching** — artist, album, and autocomplete responses are cached in-memory for 3–10 minutes to conserve Spotify API quota
-- 🛡 **Thread-safe** — shared cache and job registry use explicit locks
+- ⚡ **3-layer caching** — frontend debounce, in-memory TTL, OS page cache
+- 🛡 **Thread-safe** — shared caches, job registry, and SQLite writes use explicit locks
+- 🎨 **Favicon** — SVG musical note icon
+- ⌨️ **Keyboard-first** — press `/` or `Cmd/Ctrl+K` to search anywhere
+- 🐳 **Docker-ready** — `Dockerfile` + `docker-compose.yml` in `docs/RUNNING.md`
 - 🧪 **Graceful degradation** — cancelled jobs, failed downloads, and API errors all surface as UI toasts
 
 ---
@@ -90,8 +125,10 @@ Downloads land on your filesystem fully tagged — title, artist, album, year, a
 |---|---|
 | Backend framework | [Flask 3](https://flask.palletsprojects.com/) |
 | Spotify API client | [Spotipy 2.24](https://spotipy.readthedocs.io/) |
-| Download engine | [spotDL 4.4](https://spotdl.readthedocs.io/) |
+| Spotify download | [spotDL 4.4](https://spotdl.readthedocs.io/) |
+| YouTube download | [yt-dlp 2026.3+](https://github.com/yt-dlp/yt-dlp) + EJS + PO Token plugins |
 | Audio metadata | [FFmpeg](https://ffmpeg.org/) |
+| Persistence | SQLite (stdlib `sqlite3`) |
 | Concurrency | `concurrent.futures.ThreadPoolExecutor` |
 | Config | [python-dotenv](https://pypi.org/project/python-dotenv/) |
 | Frontend | Vanilla HTML / CSS / JS (no build step) |
@@ -103,9 +140,9 @@ Downloads land on your filesystem fully tagged — title, artist, album, year, a
 | Requirement | Version | Notes |
 |---|---|---|
 | **Python** | 3.9+ | 3.10 or 3.11 recommended |
-| **FFmpeg** | Any recent build | **Required** — spotDL uses it to merge audio + cover art and write ID3 tags |
-| **Spotify account** | Free tier works | Needed to register a developer app |
-| **Internet connection** | — | Both Spotify API and spotDL (YouTube backend) require it |
+| **FFmpeg** | Any recent build | **Required** — both spotDL and yt-dlp use it to merge audio + cover art and write ID3 tags |
+| **Spotify account** | **Premium** | Since early 2026, the *owner* of the developer app must have an active Premium subscription |
+| **Internet connection** | — | Both Spotify API and YouTube require it |
 
 ### Installing FFmpeg
 
@@ -125,8 +162,17 @@ winget install ffmpeg
 ```
 
 Verify it's on your PATH:
+
 ```bash
 ffmpeg -version
+```
+
+### YouTube plugin installation
+
+As of 2026, yt-dlp requires two plugins to reliably download from YouTube:
+
+```bash
+pip install -U yt-dlp yt-dlp-ejs bgutil-ytdlp-pot-provider
 ```
 
 ---
@@ -156,16 +202,29 @@ venv\Scripts\activate         # Windows (PowerShell)
 pip install -r requirements.txt
 ```
 
+Or with `uv` (faster, reproducible — matches `uv.lock`):
+
+```bash
+uv sync
+```
+
 ### 4. Get Spotify API credentials
 
 1. Go to the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard)
 2. Click **Create app**
-3. Fill in any name/description, set the redirect URI to `http://localhost:5000/callback` (not actually used for Client Credentials flow, but required by the form)
+3. Set the **Redirect URI** to exactly: **`http://127.0.0.1:5000/callback`**
+   - ⚠️ Use `127.0.0.1`, **not** `localhost` — Spotify treats them as different hosts
 4. Copy your **Client ID** and **Client Secret** from the app settings
 
 ### 5. Configure environment variables
 
-Create a `.env` file in the project root (see [Configuration](#-configuration) below).
+Copy the template and fill it in:
+
+```bash
+cp .env.example .env
+```
+
+Edit `.env` (see [Configuration](#-configuration) below).
 
 ### 6. Run
 
@@ -173,35 +232,62 @@ Create a `.env` file in the project root (see [Configuration](#-configuration) b
 python app.py
 ```
 
-Open **http://localhost:5000** in your browser.
+Open **http://127.0.0.1:5000** in your browser.
+
+> ⚠️ **Important:** You must use `127.0.0.1` in the URL bar — not `localhost` — or Spotify login will fail with `INVALID_CLIENT: Invalid redirect URI`.
 
 ---
 
 ## ⚙️ Configuration
 
-Tunely is configured entirely through environment variables in `.env`:
+Tunely is configured through environment variables in `.env`:
 
 ```env
 # --- Required ---
 SPOTIPY_CLIENT_ID=your_spotify_client_id_here
 SPOTIPY_CLIENT_SECRET=your_spotify_client_secret_here
+SPOTIPY_REDIRECT_URI=http://127.0.0.1:5000/callback
 
 # --- Optional ---
-# Where downloaded files are saved (relative to project root)
 DOWNLOAD_DIR=downloads
-
-# How many tracks can download in parallel (each worker = one FFmpeg process)
 MAX_DOWNLOAD_WORKERS=2
+
+# Optional: Netscape-format cookies for age-restricted YouTube videos
+# YT_COOKIES_FILE=C:\Users\you\Documents\Tunely\cookies.txt
 ```
 
 | Variable | Default | Description |
 |---|---|---|
 | `SPOTIPY_CLIENT_ID` | — | **Required.** From the Spotify Developer Dashboard |
 | `SPOTIPY_CLIENT_SECRET` | — | **Required.** From the Spotify Developer Dashboard |
+| `SPOTIPY_REDIRECT_URI` | — | **Required.** Must match the dashboard exactly (`http://127.0.0.1:5000/callback`) |
 | `DOWNLOAD_DIR` | `downloads` | Output directory for downloaded music |
-| `MAX_DOWNLOAD_WORKERS` | `2` | Concurrency of the download queue. Raise on fast connections, lower if you hit rate limits |
+| `MAX_DOWNLOAD_WORKERS` | `2` | Concurrency of the download queue |
+| `YT_COOKIES_FILE` | *(unset)* | Path to a `cookies.txt` for age-restricted YouTube content |
 
-> **Note:** `MAX_DOWNLOAD_WORKERS=2` is conservative — spotDL makes several network calls per track and YouTube may throttle parallel downloads. Only increase if downloads feel slow **and** you aren't seeing failures.
+> **OAuth scopes used:** `user-read-private`, `user-read-email`, `user-library-read`, `playlist-read-private`, `playlist-read-collaborative`, `user-read-recently-played`, `user-top-read`.
+>
+> 🔐 **After upgrading from a previous version**, you must **log out and back in** — the new scopes are only granted on a fresh OAuth flow.
+
+### Runtime settings (`settings.json`)
+
+The Settings page persists to `settings.json` in the project root. Editable via UI or file:
+
+```json
+{
+  "format": "mp3",
+  "quality": "320k",
+  "max_workers": 2,
+  "browser_notifications": true,
+  "auto_retry_failed": true
+}
+```
+
+### Persistent storage (`tunely.db`)
+
+Download job history lives in `tunely.db` (SQLite). Delete this file to reset all history — your downloaded music files are unaffected.
+
+Both `settings.json` and `tunely.db` are **gitignored**.
 
 ---
 
@@ -213,21 +299,19 @@ MAX_DOWNLOAD_WORKERS=2
 python app.py
 ```
 
-The server starts at **http://localhost:5000** in Flask's debug mode (auto-reload on file save).
+The server starts at **http://127.0.0.1:5000** in Flask's debug mode (auto-reload on file save).
 
 ### Production
 
-Flask's built-in server is fine for single-user local use. For anything else, use a WSGI server:
-
 ```bash
 pip install gunicorn
-gunicorn -w 2 -k gthread --threads 8 -b 0.0.0.0:5000 app:app
+gunicorn -w 1 --threads 8 -b 0.0.0.0:5000 app:app
 ```
+
+> ⚠️ **Use `-w 1`** — Tunely's in-memory download manager and TTL cache are per-process. Running multiple worker processes splits the job registry.
 
 > 📖 Need detailed per-platform setup instructions?
 > See [docs/RUNNING.md](docs/RUNNING.md) — covers Windows, macOS, Linux, and Docker.
-
-> ⚠️ **Important:** Tunely is designed for **single-user, local use**. The download manager stores jobs in memory, so running multiple worker processes will split the job registry across processes. If you need multi-user support, swap the in-memory `DownloadManager` for a Redis or SQLite-backed queue.
 
 ---
 
@@ -235,31 +319,76 @@ gunicorn -w 2 -k gthread --threads 8 -b 0.0.0.0:5000 app:app
 
 ### Search and browse
 
-1. Type an **artist** or **song** name into the search bar
-2. Pick a result from the autocomplete dropdown
-3. If it's an artist, you're taken to their profile with **Top Tracks** and **Albums**
+**Spotify tab** (login required):
+1. Type an artist or song name
+2. Press **Enter** (or click a suggestion) for full results
+3. Click an artist to see their top 100 tracks, albums, and related artists
+
+**YouTube tab** (no login required):
+1. Type any query
+2. Press **Enter** for channels + videos
+3. Click a channel card to browse its catalogue inside the app
+
+### Library (Spotify login required)
+
+Click the **Library** tab to see:
+- **❤️ Liked Songs** — special card, click to browse
+- **📁 Your Playlists** — full list, click any to open
+- **🏆 Your Top Artists** — with 4w / 6m / all-time toggle
+- **🕒 Recently Played** — last 20 tracks
 
 ### Downloading
 
-| Action | Where to click |
+| Action | How |
 |---|---|
-| Download a single track | ⬇ icon on any track card |
-| Download an artist's top 20 / 50 / 100 | Buttons in the artist header |
-| Download a full album | **Download Full Album** button on the album view |
+| Single track | ⬇ icon on any track card |
+| Artist top N | **Download Top 20 / 50 / 100** buttons in the artist header |
+| Full album | **Download Full Album** button on the album view |
+| Full playlist | **Download All** button on the playlist view |
+| YouTube channel top 20 | **Download Top 20** on the channel header |
+| **Multiple tracks** | Check boxes on cards → click **⬇ Download N tracks** in the sticky bar |
+| **Select all visible** | **Select all** button in the sticky bar |
+| **Mix sources** | Check Spotify AND YouTube items — they'll route to the correct provider |
 
 ### Monitoring downloads
 
-The **Downloads** panel (bottom right) shows:
-- Live progress bar
-- Currently downloading track
-- Completed / failed counts
-- Cancel button for in-flight jobs
+The **Downloads** panel (bottom right) shows live progress, current track, and cancel buttons. It auto-refreshes every 2.5 seconds and stops polling when idle.
 
-The panel auto-refreshes every 2.5 seconds while jobs are running and stops polling once everything finishes.
+### History
 
-### Previewing tracks
+Click the **⏱** icon in the header (or press `g h`) to see:
+- Stats: total jobs, tracks downloaded, failed count, disk usage
+- Filter by status: All / Completed / Failed / Interrupted
+- **Retry** any job with one click
+- **Delete** individual jobs or clear all history
 
-Click **▶** on any track card to play its 30-second Spotify preview. Only tracks that have a preview URL will show this button.
+### Settings
+
+Click the **⚙** icon in the header (or press `g ,`) to configure:
+- Format (MP3 / M4A / FLAC / Opus)
+- Quality (128k / 192k / 256k / 320k)
+- Concurrent downloads (1-5)
+- Auto-retry failed tracks
+- Browser notifications
+
+### Selection
+
+Hover any track or video card to reveal its checkbox. Click to select. The sticky bar appears showing the count. **Selection persists across navigation** — you can mix items from different albums, playlists, and even YouTube channels before clicking Download.
+
+---
+
+## ⌨️ Keyboard Shortcuts
+
+| Shortcut | Action |
+|---|---|
+| `/` or `Cmd/Ctrl+K` | Focus search bar |
+| `Esc` | Clear search / close modal / blur input |
+| `g` `s` | Go to Spotify tab |
+| `g` `y` | Go to YouTube tab |
+| `g` `l` | Go to Library |
+| `g` `h` | Open History |
+| `g` `,` | Open Settings |
+| `?` | Show shortcuts modal |
 
 ---
 
@@ -270,224 +399,249 @@ tunely/
 ├── .env                    # Your credentials (gitignored)
 ├── .env.example            # Template for contributors
 ├── .gitignore
-├── LICENSE                 # MIT License file
-├── requirements.txt
+├── .spotify_cache          # OAuth token (gitignored, auto-created)
+├── LICENSE                 # MIT License
 ├── README.md
+├── requirements.txt
+├── pyproject.toml
+├── uv.lock
 ├── app.py                  # Flask app + routes
 ├── spotify_service.py      # Spotify API wrapper with TTL cache
+├── youtube_service.py      # yt-dlp wrapper + suggest API
 ├── downloader.py           # Background download manager
+├── storage.py              # SQLite job history + settings
+├── tunely.db               # Job history (gitignored, auto-created)
+├── settings.json           # Runtime settings (gitignored, auto-created)
+├── docs/
+│   ├── RUNNING.md          # Cross-platform install
+│   └── HOW-IT-WORKS.md     # Technical architecture
 ├── templates/
 │   └── index.html
 ├── static/
 │   ├── style.css
-│   └── app.js
-└── downloads/              # Output — organized by artist/album
-    └── {artist}/
-        └── {album}/
-            └── {NN}. {title}.mp3
+│   ├── app.js
+│   └── favicon.svg
+└── downloads/              # Output (gitignored)
+    ├── {artist}/{album}/{NN}. {title}.mp3
+    └── YouTube/{channel}/{title}.mp3
 ```
 
 | File | Purpose |
 |---|---|
 | `app.py` | Flask routes, request validation, wiring between services |
-| `spotify_service.py` | All Spotify API calls, response shaping, and TTL caching |
+| `spotify_service.py` | Spotify API calls, response shaping, TTL caching |
+| `youtube_service.py` | yt-dlp wrapper: search, channel browsing, typo recovery, download |
 | `downloader.py` | `DownloadJob` state machine + `DownloadManager` thread pool |
-| `static/app.js` | All frontend logic — autocomplete, rendering, polling, toasts |
+| `storage.py` | `Storage` (SQLite history) + `Settings` (persistent JSON) |
+| `static/app.js` | All frontend logic — selection, autocomplete, rendering, polling, shortcuts |
 
 ---
 
 ## 🔌 API Reference
 
-### Discovery
+### Auth
 
-#### `GET /api/autocomplete?q={query}`
+| Route | Purpose |
+|---|---|
+| `GET /login` | Redirect to Spotify OAuth |
+| `GET /callback` | Exchange code for token |
+| `GET /logout` | Clear cached token |
+| `GET /api/me` | Current user (or `{ logged_in: false }`) |
 
-Returns artist and track suggestions for a query string (min 2 chars).
+### Spotify Discovery
 
-```json
-[
-  {
-    "type": "artist",
-    "id": "7n2Ycct7Beij7Dj7meI4X0",
-    "name": "Chris Brown",
-    "image": "https://i.scdn.co/image/...",
-    "subtitle": "12,345,678 followers"
-  },
-  {
-    "type": "track",
-    "id": "3V7fWj1l3eWtQe6k9i3Q2j",
-    "name": "Under the Influence",
-    "artist": "Chris Brown",
-    "image": "https://i.scdn.co/image/...",
-    "subtitle": "Indigo"
-  }
-]
-```
+| Route | Returns |
+|---|---|
+| `GET /api/autocomplete?q=` | Up to 6 mixed artist/track suggestions |
+| `GET /api/search?q=` | `{ artists[], tracks[], query, corrected }` |
+| `GET /api/artist/{id}` | Profile + top 100 tracks + first 20 albums |
+| `GET /api/artist/{id}/albums?offset=&limit=` | Paginated albums |
+| `GET /api/artist/{id}/related` | Up to 20 related artists |
+| `GET /api/album/{id}` | Album + first 50 tracks |
+| `GET /api/album/{id}/tracks?offset=&limit=` | Paginated tracks |
 
-#### `GET /api/artist/{artist_id}`
+### Spotify Library
 
-Returns the artist's profile, top 100 tracks, and discography.
+| Route | Returns |
+|---|---|
+| `GET /api/user/playlists` | User's playlists |
+| `GET /api/playlist/{id}` | Playlist + all tracks |
+| `GET /api/user/liked` | First 50 liked songs |
+| `GET /api/user/top/artists?time_range=` | Top 20 artists |
+| `GET /api/user/recent` | Last 20 played tracks |
 
-```json
-{
-  "artist": { "id": "...", "name": "...", "image": "...", "followers": 12345678, "genres": [...] },
-  "top_tracks": [
-    {
-      "id": "...",
-      "name": "Under the Influence",
-      "album": "Indigo",
-      "cover": "https://...",
-      "preview_url": "https://...",
-      "popularity": 89,
-      "duration_ms": 207000,
-      "explicit": false
-    }
-  ],
-  "albums": [
-    {
-      "id": "...",
-      "name": "Indigo",
-      "release_date": "2019-06-28",
-      "cover": "https://...",
-      "total_tracks": 32,
-      "type": "album"
-    }
-  ]
-}
-```
+### YouTube
 
-#### `GET /api/album/{album_id}`
-
-Returns album metadata and its full tracklist.
-
----
+| Route | Returns |
+|---|---|
+| `GET /api/youtube/search?q=&limit=` | Video metadata (for autocomplete) |
+| `GET /api/youtube/search-full?q=&limit=` | `{ channels[], videos[], query, corrected }` |
+| `GET /api/youtube/suggest?q=` | Text suggestions from YouTube's suggest API |
+| `GET /api/youtube/channel?url=&offset=&limit=` | Channel metadata + paginated videos |
 
 ### Downloads
 
-All download endpoints return immediately with a **job ID** — you then poll `/api/downloads/{job_id}` for status.
+All download endpoints return immediately with a **job ID**.
 
-#### `POST /api/download/track`
+| Route | Body | Provider |
+|---|---|---|
+| `POST /api/download/track` | `{ title, artist }` | Spotify |
+| `POST /api/download/artist` | `{ artist_id, limit }` | Spotify |
+| `POST /api/download/album` | `{ album_id }` | Spotify |
+| `POST /api/download/bulk` | `{ items: [{title, artist}], label }` | Spotify |
+| `POST /api/youtube/download` | `{ url, title, artist }` | YouTube |
+| `POST /api/youtube/download-bulk` | `{ items: [{url, title, artist}], label }` | YouTube |
 
-```json
-{ "title": "Under the Influence", "artist": "Chris Brown" }
-```
-→ `{ "job_id": "uuid" }`
+### Job Management
 
-#### `POST /api/download/artist`
+| Route | Purpose |
+|---|---|
+| `GET /api/downloads` | All in-memory jobs (newest first) |
+| `GET /api/downloads/{id}` | Status for a single job |
+| `POST /api/downloads/{id}/cancel` | Cancel in-flight job |
 
-```json
-{ "artist_id": "7n2Ycct7Beij7Dj7meI4X0", "limit": 20 }
-```
-→ `{ "job_id": "uuid", "count": 20 }`
+### History
 
-`limit` is clamped between 1 and 100.
+| Route | Purpose |
+|---|---|
+| `GET /api/history?limit=&status=` | All past jobs from SQLite |
+| `DELETE /api/history/{id}` | Delete a single job |
+| `DELETE /api/history` | Clear all history |
+| `POST /api/history/{id}/retry` | Re-queue a past job |
 
-#### `POST /api/download/album`
+### Stats & Settings
 
-```json
-{ "album_id": "4Q4kPxbYUuTF7eepq9tbYn" }
-```
-→ `{ "job_id": "uuid", "count": 32 }`
-
-#### `GET /api/downloads`
-
-Returns all jobs, newest first.
-
-#### `GET /api/downloads/{job_id}`
-
-```json
-{
-  "id": "uuid",
-  "type": "artist",
-  "label": "Chris Brown — top 20",
-  "status": "downloading",
-  "total": 20,
-  "completed": 7,
-  "failed": 0,
-  "progress": 35.0,
-  "current": "Chris Brown — Under the Influence",
-  "errors": []
-}
-```
-
-Status values: `pending`, `downloading`, `completed`, `failed`, `cancelled`.
-
-#### `POST /api/downloads/{job_id}/cancel`
-
-Sets a cancellation flag. The current track will finish downloading before the job stops cleanly.
-
-→ `{ "cancelled": true }`
+| Route | Purpose |
+|---|---|
+| `GET /api/stats` | Total jobs, tracks, failures, disk usage |
+| `GET /api/settings` | Current settings |
+| `PATCH /api/settings` | Update one or more settings |
 
 ---
 
 ## 🧠 How It Works
+
+### Dual-provider download queue
+
+Both Spotify and YouTube jobs share a single `DownloadManager` and appear in the same panel:
+
+```
+POST /api/download/* ──► DownloadManager.create_job(provider=…)
+                                 │
+                                 ▼
+                       ThreadPoolExecutor (N workers)
+                                 │
+                    ┌────────────┴────────────┐
+                    ▼                         ▼
+              provider="spotdl"        provider="youtube"
+                    │                         │
+              spotDL.search()              yt-dlp
+              spotDL.download()            FFmpeg → MP3
+                    │                         │
+                    └───────────┬─────────────┘
+                                ▼
+                    downloads/{artist}/{album}/ or
+                    downloads/YouTube/{channel}/
+```
+
+`DownloadJob` state is persisted to SQLite after every completion and failure — so a server crash mid-download leaves jobs recoverable.
 
 ### The "Top 100" workaround
 
 Spotify [removed the `/artists/{id}/top-tracks` endpoint](https://developer.spotify.com/documentation/web-api) in February 2026. Tunely reconstructs it:
 
 1. Paginated `GET /search?q=artist:"{name}"&type=track` — up to 1000 results
-2. Filter to tracks where the **requested artist is the first credited artist** (so "feat." appearances don't crowd out real hits)
+2. Filter to tracks where the **requested artist is the first credited artist**
 3. Deduplicate by track ID
-4. Sort by the `popularity` field
+4. Sort by `popularity`
 5. Take the top N
 
-This is a reasonable approximation of the old top-tracks response, but it's not identical — a track where the artist is a featured guest *will* appear on Spotify's real top-tracks but *won't* here.
+The trade-off: feature appearances where the artist is a guest *will* appear in Spotify's real top-tracks but *won't* here.
 
-### Download pipeline
+### Typo recovery — Spotify
 
-```
-POST /api/download/* ──► DownloadManager.create_job()
-                              │
-                              ▼
-                    ThreadPoolExecutor (N workers)
-                              │
-              ┌───────────────┴───────────────┐
-              ▼                               ▼
-        Job 1 (track list)              Job 2 (track list)
-              │                               │
-        For each track:                 For each track:
-          1. spotDL.search()               ...
-          2. Verify artist match
-          3. spotDL.download(song)
-          4. FFmpeg embeds tags + cover
-          5. Save to downloads/{artist}/{album}/
-```
+- Try original query
+- Try longest-word fallback (`chris browm songs` → `chris`)
+- Try **delete-one-character** variations (`browm` → `brown`)
 
-Frontend polls `/api/downloads` every 2.5 s while jobs are active.
+### Typo recovery — YouTube
+
+- Try original query
+- Try YouTube's own suggest API (the exact engine behind "Did you mean…?")
+- Try longest-word fallback
+
+When a correction happens, the UI shows a yellow banner: *"Showing results for **chris brown**. [Search original anyway]"*
+
+### Caching
+
+Three layers:
+1. **Frontend debounce** (250 ms) — prevents a burst of requests while typing
+2. **Server TTL cache** (3-10 min) — artist/album/autocomplete responses cached in-memory
+3. **OS page cache** — files in `downloads/` don't re-hit the network
+
+`top_tracks` is **not cached** — it makes up to 20 paginated calls, and caching 100 tracks × N artists would be wasteful for a single-user app.
 
 ---
 
 ## 🔧 Troubleshooting
 
+### `INVALID_CLIENT: Invalid redirect URI`
+`127.0.0.1` vs `localhost` mismatch. Confirm **all three** places match exactly:
+- `.env` → `SPOTIPY_REDIRECT_URI`
+- Dashboard → Settings → Redirect URIs
+- Browser URL bar (use `127.0.0.1:5000`, not `localhost`)
+
+### Login succeeds but `/api/me` returns `logged_in: false`
+The callback didn't exchange the code. Check Flask console for "✅ Successfully logged in" — if absent, the `/callback` route has a bug. See `app.py` → `callback()`.
+
+### `403 Forbidden` — "Active premium subscription required"
+The owner of the Spotify developer app needs Premium. **It can take a few hours** after upgrading for Spotify's systems to propagate the change.
+
 ### `spotdl: command not found`
-You installed the Python package but not the CLI entry point. Run `pip install --upgrade spotdl` inside your venv.
+```bash
+pip install --upgrade spotdl
+```
 
 ### `FileNotFoundError: ffmpeg`
-FFmpeg isn't on your PATH. Run `ffmpeg -version` in the **same shell** you launch `python app.py` from. If it fails, fix your PATH.
+FFmpeg isn't on your PATH. Run `ffmpeg -version` in the **same shell** you launch `python app.py` from.
+
+### YouTube: `"Only images are available for download"`
+Missing EJS solver or PO Token provider:
+```bash
+pip install -U yt-dlp yt-dlp-ejs bgutil-ytdlp-pot-provider
+```
+Use the **pip** version of yt-dlp, not the standalone zipapp.
+
+### YouTube: `Sign in to confirm you're not a bot`
+Export `cookies.txt` (via the "Get cookies.txt LOCALLY" browser extension) and set `YT_COOKIES_FILE` in `.env`.
 
 ### Downloads hang at 0%
-- YouTube is rate-limiting you. Lower `MAX_DOWNLOAD_WORKERS` to `1`.
-- Or the track genuinely has no matching source. Check the failed-tracks log in the Downloads panel.
+- YouTube rate-limiting — lower `MAX_DOWNLOAD_WORKERS` to `1`
+- Or the track genuinely has no matching source — check the failed log in the Downloads panel
 
 ### `401 Unauthorized` from Spotify
-Your `.env` variables aren't being loaded. Confirm:
+`.env` isn't loading. Verify:
 ```bash
 python -c "import os; from dotenv import load_dotenv; load_dotenv(); print(os.getenv('SPOTIPY_CLIENT_ID'))"
 ```
-should print your client ID (not `None`).
 
 ### `429 Too Many Requests`
-You're hitting Spotify's rate limit. Wait ~60 seconds. The built-in TTL cache prevents most of these, but a scripted mass-query can still trigger it.
+Hit Spotify's rate limit. Wait ~60 seconds. The TTL cache prevents most of these.
 
-### Top 100 tracks don't include obvious hits
-The primary-artist filter (`t["artists"][0]["id"] == artist_id`) drops tracks where the target artist is only featured. Loosen this in `spotify_service.py` → `top_tracks()` if you want features included.
+### Jobs stuck as `interrupted` after restart
+This is **expected behavior**. Jobs that were `pending` or `downloading` when the server stopped get marked `interrupted` for safety. Use the **Retry** button in History to re-queue them.
 
 ### Files downloaded but no cover art
-FFmpeg is present but older. Run `ffmpeg -version` — you want a 2022+ build. Upgrade if in doubt.
+FFmpeg is present but older. Run `ffmpeg -version` — you want a 2022+ build.
+
+### Selection bar doesn't appear
+The selection bar lives in `templates/index.html`. If you're upgrading from an earlier version, ensure you've added:
+```html
+<div id="selection-bar" class="selection-bar" style="display:none">…</div>
+```
 
 ### Progress bar stuck
-The frontend polls every 2.5 s. If nothing updates for 30+ seconds, check the Flask console for tracebacks.
+The frontend polls every 2.5s. If nothing updates for 30+ seconds, check the Flask console for tracebacks.
 
 ---
 
@@ -495,8 +649,8 @@ The frontend polls every 2.5 s. If nothing updates for 30+ seconds, check the Fl
 
 Tunely is provided **for educational and personal use only**.
 
-- Downloading copyrighted music without permission may be **illegal in your jurisdiction** (for example, under the DMCA in the US, or equivalent laws in the EU and elsewhere).
-- `spotDL` sources audio from YouTube, which violates YouTube's Terms of Service for many use cases.
+- Downloading copyrighted music without permission may be **illegal in your jurisdiction** (DMCA in the US, or equivalent laws elsewhere).
+- `spotDL` and `yt-dlp` source audio from YouTube, which violates YouTube's Terms of Service for many use cases.
 - **Do not** use Tunely to distribute, resell, or publicly share copyrighted material.
 - Respect the licenses of the artists you listen to. If you can afford it, subscribe to Spotify and buy music on Bandcamp — this tool is for offline access to content you already have legitimate rights to.
 
@@ -506,15 +660,15 @@ The author(s) of this project accept **no liability** for how you use it.
 
 ## 🤝 Contributing
 
-Contributions are welcome. Some ideas if you're looking for a starting point:
+Contributions welcome. Areas that could use improvement:
 
-- **Persistent job storage** — swap `DownloadManager.jobs` for SQLite so jobs survive restarts
-- **Playlist import** — allow users to paste a Spotify playlist URL and download all tracks
-- **Download history** — browse and re-download past jobs
-- **Better matching** — use Spotify's `/audio-features` or ISRC codes for exact matches
-- **i18n** — the UI strings are all in English; a translation layer would be trivial to add
-- **Windows service / Docker** — a `Dockerfile` and `docker-compose.yml` would make deployment easier
-- **Tests** — `pytest` coverage for `SpotifyService`, `DownloadManager`, and API routes
+- **Authentication** — swap `.spotify_cache` for a proper user session table for multi-user deployments
+- **Playlist import** — paste a Spotify playlist URL, download all tracks in one shot
+- **Better matching** — use Spotify's ISRC codes for exact-match downloads
+- **i18n** — all UI strings are English-only
+- **Windows service** — install as a scheduled task on Windows
+- **Tests** — `pytest` coverage for `SpotifyService`, `YouTubeService`, `DownloadManager`, and API routes
+- **Export/import** — backup jobs + settings between machines
 
 ### Development workflow
 
@@ -533,7 +687,7 @@ pip install pytest pytest-cov
 # 4. Create a feature branch
 git checkout -b feature/my-improvement
 
-# 5. Make changes, run the app, and test manually
+# 5. Make changes, run the app, test manually
 python app.py
 
 # 6. Commit and push
@@ -545,9 +699,9 @@ git push origin feature/my-improvement
 
 ### Code style
 
-- Python: follow [PEP 8](https://peps.python.org/pep-0008/). Prefer `black` for formatting.
-- JS/CSS: 4-space indent, semicolons in JS, CSS custom properties for theming.
-- Keep API responses JSON-serializable — no ORM objects, no `datetime` without ISO strings.
+- **Python** — PEP 8, `black` for formatting
+- **JS/CSS** — 4-space indent, semicolons, CSS custom properties for theming
+- **API responses** — always JSON-serializable; ISO strings for datetimes
 
 ---
 
@@ -559,10 +713,11 @@ This project is licensed under the MIT License — see the [LICENSE](LICENSE) fi
 
 ## 🙏 Acknowledgements
 
-- [Spotipy](https://github.com/spotipy-dev/spotipy) for the Pythonic Spotify API wrapper
-- [spotDL](https://github.com/spotDL/spotify-downloader) for the download engine
-- [FFmpeg](https://ffmpeg.org/) for the audio tooling that makes metadata possible
-- [Flask](https://flask.palletsprojects.com/) for staying out of the way
+- [Spotipy](https://github.com/spotipy-dev/spotipy) — Pythonic Spotify API wrapper
+- [spotDL](https://github.com/spotDL/spotify-downloader) — Spotify metadata + YouTube download
+- [yt-dlp](https://github.com/yt-dlp/yt-dlp) — YouTube downloader
+- [FFmpeg](https://ffmpeg.org/) — audio tooling that makes metadata possible
+- [Flask](https://flask.palletsprojects.com/) — staying out of the way
 
 ---
 
@@ -571,3 +726,9 @@ This project is licensed under the MIT License — see the [LICENSE](LICENSE) fi
   <br>
   <sub>If Tunely saved you some time, consider starring the repo ⭐</sub>
 </p>
+```
+
+---
+
+
+
