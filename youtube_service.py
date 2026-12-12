@@ -4,6 +4,9 @@ import threading
 import yt_dlp
 import requests
 
+import logging
+logger = logging.getLogger("tunely")
+
 _cache = {}
 _cache_lock = threading.Lock()
 
@@ -299,3 +302,43 @@ class YouTubeService:
         if not filepath or not os.path.exists(filepath):
             raise RuntimeError(f"Downloaded file missing: {filepath}")
         return filepath
+
+    def get_stream_url(self, video_id_or_url: str):
+        """
+        Extract a direct audio stream URL for a YouTube video without downloading it.
+        Returns (stream_url, title, artist) or (None, None, None) if unavailable.
+        """
+        url = video_id_or_url
+        if len(video_id_or_url) == 11 and not video_id_or_url.startswith("http"):
+            url = f"https://www.youtube.com/watch?v={video_id_or_url}"
+
+        opts = {
+            **self._base_opts(),
+            "format": "bestaudio/best",
+            "noplaylist": True,
+        }
+
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(url, download=False)
+
+            # yt-dlp puts the chosen format's URL in info["url"] when a single
+            # format matches, otherwise we need to scan info["formats"].
+            stream_url = info.get("url")
+            if not stream_url:
+                for f in info.get("formats", []):
+                    if f.get("acodec") != "none" and f.get("vcodec") == "none":
+                        stream_url = f.get("url")
+                        break
+
+            if not stream_url:
+                return None, None, None
+
+            return (
+                stream_url,
+                info.get("title", ""),
+                info.get("uploader") or info.get("channel") or "",
+            )
+        except Exception as e:
+            logger.warning(f"Stream extraction failed for {url}: {e}")
+            return None, None, None

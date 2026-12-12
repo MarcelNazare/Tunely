@@ -1188,3 +1188,13 @@ body.has-player .selection-bar { bottom: 96px; }
         display: none;
     }
 }
+.card-actions .play-track {
+    background: rgba(30, 215, 96, 0.15);
+    color: var(--accent);
+    border: 1px solid rgba(30, 215, 96, 0.35);
+}
+.card-actions .play-track:hover {
+    background: var(--accent);
+    color: #000;
+    border-color: var(--accent);
+}

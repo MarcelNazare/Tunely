@@ -75,13 +75,13 @@ function formatRelative(iso) {
 }
 
 // ============================================================
-// Player — unified audio player for previews and local files
+// Player — unified audio player (local | preview | stream)
 // ============================================================
 const Player = {
     audio: null,
     queue: [],
     index: 0,
-    mode: 'local',        // 'local' | 'preview'
+    mode: 'local',        // 'local' | 'preview' | 'stream'
     initialised: false,
 
     init() {
@@ -139,6 +139,56 @@ const Player = {
         this._load();
     },
 
+    async playStream(provider, identifier, title, artist) {
+        try {
+            // Show loading state in the player bar
+            document.getElementById('player-bar').style.display = 'flex';
+            document.body.classList.add('has-player');
+            document.getElementById('player-title').textContent = title || 'Loading…';
+            document.getElementById('player-artist').textContent = artist || 'Resolving stream…';
+            document.getElementById('player-cover').textContent =
+                provider === 'youtube' ? '📺' : '🎵';
+            document.getElementById('player-mode-badge').style.display = 'none';
+            document.getElementById('player-controls').style.display = 'flex';
+
+            let endpoint;
+            if (provider === 'youtube') {
+                endpoint = `/api/play/youtube/${encodeURIComponent(identifier)}`;
+            } else {
+                endpoint = `/api/play/spotify?q=${encodeURIComponent(identifier)}`;
+            }
+
+            const res = await fetch(endpoint);
+            if (!res.ok) {
+                const err = await res.json();
+                throw new Error(err.error || 'Stream failed');
+            }
+            const data = await res.json();
+
+            this.mode = 'stream';
+            this.queue = [{
+                provider,
+                stream_url: data.stream_url,
+                title: data.title || title,
+                artist: data.artist || artist,
+                video_id: provider === 'youtube' ? identifier : null,
+            }];
+            this.index = 0;
+
+            this.audio.src = data.stream_url;
+            this.audio.play().catch(err => {
+                toast(`Cannot play: ${err.message}`, 'error');
+            });
+            this._renderNowPlaying();
+            this._updateModeUI();
+            this._highlightCurrentCard();
+        } catch (e) {
+            document.getElementById('player-bar').style.display = 'none';
+            document.body.classList.remove('has-player');
+            toast(`Stream failed: ${e.message}`, 'error');
+        }
+    },
+
     _load() {
         const t = this.current();
         if (!t) return;
@@ -146,6 +196,8 @@ const Player = {
         let src;
         if (t.isPreview) {
             src = t.preview_url;
+        } else if (t.stream_url) {
+            src = t.stream_url;
         } else {
             const encoded = t.path.split('/').map(encodeURIComponent).join('/');
             src = `/files/${encoded}`;
@@ -180,7 +232,6 @@ const Player = {
     },
 
     prev() {
-        // Restart current track if we're past 3 seconds, else go to previous
         if (this.audio.currentTime > 3) {
             this.audio.currentTime = 0;
             return;
@@ -209,7 +260,8 @@ const Player = {
         const parts = [t.artist, t.album].filter(Boolean);
         document.getElementById('player-artist').textContent = parts.join(' — ') || '—';
         document.getElementById('player-cover').textContent =
-            t.provider === 'youtube' ? '📺' : '🎵';
+            t.provider === 'youtube' ? '📺' :
+            t.provider === 'spotify' ? '🎵' : '💾';
     },
 
     _updateModeUI() {
@@ -248,14 +300,38 @@ const Player = {
     _highlightCurrentCard() {
         document.querySelectorAll('.card.playing').forEach(c => c.classList.remove('playing'));
         const t = this.current();
-        if (!t || t.isPreview || !t.path) return;
-        document.querySelectorAll('.local-play').forEach(btn => {
-            if (btn.dataset.path === t.path) {
-                btn.closest('.card')?.classList.add('playing');
-            }
-        });
+        if (!t) return;
+
+        if (this.mode === 'local' && t.path) {
+            document.querySelectorAll('.local-play').forEach(btn => {
+                if (btn.dataset.path === t.path) {
+                    btn.closest('.card')?.classList.add('playing');
+                }
+            });
+        } else if (this.mode === 'stream' && t.video_id) {
+            document.querySelectorAll('.play-track').forEach(btn => {
+                if (btn.dataset.provider === 'youtube' && btn.dataset.identifier === t.video_id) {
+                    btn.closest('.card')?.classList.add('playing');
+                }
+            });
+        }
     },
 };
+
+// ============================================================
+// Global .play-track handler (delegated — works for new cards)
+// ============================================================
+document.addEventListener('click', (e) => {
+    const btn = e.target.closest('.play-track');
+    if (!btn) return;
+    e.stopPropagation();
+    Player.playStream(
+        btn.dataset.provider,
+        btn.dataset.identifier,
+        btn.dataset.title,
+        btn.dataset.artist,
+    );
+});
 
 // ============================================================
 // My Music (local library)
@@ -950,6 +1026,7 @@ function renderSearchResults(originalQuery, data) {
 
 function renderSearchTrackCard(t) {
     const item = { provider: 'spotify', title: t.name, artist: t.artist_names, url: null };
+    const playIdentifier = `${t.artist_names} ${t.name}`;
     return `
         <div class="card">
             ${trackCheckboxHTML(item)}
@@ -960,11 +1037,17 @@ function renderSearchTrackCard(t) {
                 <button class="btn-icon dl-track"
                         data-title="${esc(t.name)}"
                         data-artist="${esc(t.artist_names)}">⬇</button>
+                <button class="btn-icon play-track"
+                        data-provider="spotify"
+                        data-identifier="${esc(playIdentifier)}"
+                        data-title="${esc(t.name)}"
+                        data-artist="${esc(t.artist_names)}">▶</button>
                 ${t.preview_url
                     ? `<button class="btn-icon preview-track"
                                data-url="${t.preview_url}"
                                data-title="${esc(t.name)}"
-                               data-artist="${esc(t.artist_names)}">▶</button>`
+                               data-artist="${esc(t.artist_names)}"
+                               title="30s preview">🎧</button>`
                     : ''}
             </div>
         </div>`;
@@ -1148,10 +1231,15 @@ function renderChannelVideoCard(v) {
             <h3 title="${esc(v.title)}">${esc(v.title)}</h3>
             <div class="sub">${esc(v.channel || '')}${v.channel ? ' • ' : ''}${formatDuration(v.duration)}</div>
             <div class="card-actions">
+                <button class="btn-icon play-track"
+                        data-provider="youtube"
+                        data-identifier="${esc(v.id || '')}"
+                        data-title="${esc(v.title || '')}"
+                        data-artist="${esc(v.channel || '')}">▶ Play</button>
                 <button class="btn-icon yt-dl"
                         data-url="${esc(v.url || '')}"
                         data-title="${esc(v.title || '')}"
-                        data-channel="${esc(v.channel || '')}">⬇ Download</button>
+                        data-channel="${esc(v.channel || '')}">⬇</button>
             </div>
         </div>`;
 }
@@ -1333,6 +1421,7 @@ function renderAlbumCard(a) {
 
 function renderTrackCard(t, artistName) {
     const item = { provider: 'spotify', title: t.name, artist: artistName, url: null };
+    const playIdentifier = `${artistName} ${t.name}`;
     return `
         <div class="card">
             ${trackCheckboxHTML(item)}
@@ -1343,11 +1432,17 @@ function renderTrackCard(t, artistName) {
                 <button class="btn-icon dl-track"
                         data-title="${esc(t.name)}"
                         data-artist="${esc(artistName)}">⬇</button>
+                <button class="btn-icon play-track"
+                        data-provider="spotify"
+                        data-identifier="${esc(playIdentifier)}"
+                        data-title="${esc(t.name)}"
+                        data-artist="${esc(artistName)}">▶</button>
                 ${t.preview_url
                     ? `<button class="btn-icon preview-track"
                                data-url="${t.preview_url}"
                                data-title="${esc(t.name)}"
-                               data-artist="${esc(artistName)}">▶</button>`
+                               data-artist="${esc(artistName)}"
+                               title="30s preview">🎧</button>`
                     : ''}
             </div>
         </div>`;
@@ -1444,6 +1539,7 @@ function renderAlbum(data, albumId) {
 
 function renderAlbumTrackCard(t) {
     const item = { provider: 'spotify', title: t.name, artist: t.artists, url: null };
+    const playIdentifier = `${t.artists} ${t.name}`;
     return `
         <div class="card">
             ${trackCheckboxHTML(item)}
@@ -1453,11 +1549,17 @@ function renderAlbumTrackCard(t) {
                 <button class="btn-icon dl-track"
                         data-title="${esc(t.name)}"
                         data-artist="${esc(t.artists)}">⬇</button>
+                <button class="btn-icon play-track"
+                        data-provider="spotify"
+                        data-identifier="${esc(playIdentifier)}"
+                        data-title="${esc(t.name)}"
+                        data-artist="${esc(t.artists)}">▶</button>
                 ${t.preview_url
                     ? `<button class="btn-icon preview-track"
                                data-url="${t.preview_url}"
                                data-title="${esc(t.name)}"
-                               data-artist="${esc(t.artists)}">▶</button>`
+                               data-artist="${esc(t.artists)}"
+                               title="30s preview">🎧</button>`
                     : ''}
             </div>
         </div>`;

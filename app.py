@@ -254,6 +254,51 @@ def api_youtube_channel():
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
+@app.route("/api/play/youtube/<video_id>")
+def api_play_youtube(video_id):
+    try:
+        stream_url, title, artist = youtube.get_stream_url(video_id)
+        if not stream_url:
+            return jsonify({"error": "Stream unavailable for this video"}), 404
+        return jsonify({
+            "stream_url": stream_url,
+            "title": title,
+            "artist": artist,
+            "provider": "youtube",
+        })
+    except Exception as e:
+        logger.error(f"/api/play/youtube failed: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
+@app.route("/api/play/spotify")
+def api_play_spotify():
+    """
+    Resolve a Spotify track to its YouTube equivalent and stream from there.
+    Spotify's Web Playback SDK is Premium-only and requires a persistent
+    device registration — streaming via YouTube is the pragmatic route.
+    """
+    query = request.args.get("q", "").strip()
+    if not query:
+        return jsonify({"error": "q required"}), 400
+    try:
+        results = youtube.search(query, limit=1)
+        if not results:
+            return jsonify({"error": "Not found on YouTube"}), 404
+        video_id = results[0]["id"]
+        stream_url, title, artist = youtube.get_stream_url(video_id)
+        if not stream_url:
+            return jsonify({"error": "Stream unavailable"}), 404
+        return jsonify({
+            "stream_url": stream_url,
+            "title": title or query,
+            "artist": artist or "",
+            "provider": "spotify",
+        })
+    except Exception as e:
+        logger.error(f"/api/play/spotify failed: {e}")
+        return jsonify({"error": str(e)}), 500
+
 
 # ---------------- Downloads ----------------
 @app.route("/api/download/track", methods=["POST"])
@@ -558,7 +603,7 @@ def api_local_track_delete():
         return jsonify({"error": str(e)}), 500    
 
 
-    
+
 
 if __name__ == "__main__":
     app.run(debug=True, port=5000, threaded=True)
