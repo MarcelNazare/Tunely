@@ -1,6 +1,9 @@
 import os
 import logging
-from flask import Flask, render_template, request, jsonify, redirect, url_for, abort
+from flask import (
+    Flask, render_template, request, jsonify, redirect, url_for,
+    send_from_directory, abort,
+)
 import mimetypes
 from dotenv import load_dotenv
 from spotdl import Spotdl
