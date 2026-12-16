@@ -2,7 +2,7 @@ import os
 import time
 import threading
 import spotipy
-from spotipy.oauth2 import SpotifyOAuth
+from spotipy.oauth2 import SpotifyOAuth, SpotifyClientCredentials
 
 _cache = {}
 _cache_lock = threading.Lock()
@@ -35,26 +35,30 @@ def ttl_cache(seconds=300):
 
 
 def _fmt_track(t):
+    album = t.get("album") or {}
+    images = album.get("images") or []
+    artists = t.get("artists") or []
     return {
         "id": t["id"],
-        "name": t["name"],
-        "artists": [{"id": a["id"], "name": a["name"]} for a in t["artists"]],
-        "artist_names": ", ".join(a["name"] for a in t["artists"]),
-        "album": t["album"]["name"],
-        "album_id": t["album"].get("id"),
-        "cover": t["album"]["images"][0]["url"] if t["album"].get("images") else None,
+        "name": t.get("name", "Unknown"),
+        "artists": [{"id": a["id"], "name": a["name"]} for a in artists],
+        "artist_names": ", ".join(a["name"] for a in artists),
+        "album": album.get("name", "Unknown Album"),
+        "album_id": album.get("id"),
+        "cover": images[0]["url"] if images else None,
         "preview_url": t.get("preview_url"),
-        "duration_ms": t["duration_ms"],
+        "duration_ms": t.get("duration_ms", 0),
         "popularity": t.get("popularity"),
     }
 
 
 def _fmt_artist(a):
+    images = a.get("images") or []
     return {
         "id": a["id"],
         "name": a["name"],
-        "image": a["images"][0]["url"] if a.get("images") else None,
-        "followers": a["followers"]["total"],
+        "image": images[0]["url"] if images else None,
+        "followers": (a.get("followers") or {}).get("total", 0),
         "genres": a.get("genres", []),
     }
 
@@ -70,6 +74,29 @@ class SpotifyService:
             open_browser=False,
         )
         self.sp = spotipy.Spotify(auth_manager=self.auth_manager, requests_timeout=10)
+        self._cc_sp = None
+        self._cc_lock = threading.Lock()
+
+    # ------------------------------------------------------------------ #
+    # Client-credentials client for public data (no user login required)
+    # ------------------------------------------------------------------ #
+    def _get_cc_client(self):
+        if self._cc_sp is None:
+            with self._cc_lock:
+                if self._cc_sp is None:
+                    cid = os.getenv("SPOTIPY_CLIENT_ID")
+                    secret = os.getenv("SPOTIPY_CLIENT_SECRET")
+                    if not cid or not secret:
+                        raise RuntimeError(
+                            "SPOTIPY_CLIENT_ID and SPOTIPY_CLIENT_SECRET are required"
+                        )
+                    cc_auth = SpotifyClientCredentials(
+                        client_id=cid, client_secret=secret,
+                    )
+                    self._cc_sp = spotipy.Spotify(
+                        auth_manager=cc_auth, requests_timeout=10,
+                    )
+        return self._cc_sp
 
     # ------------------------------------------------------------------ #
     # Auth
@@ -83,6 +110,9 @@ class SpotifyService:
     def logout(self):
         if os.path.exists(".spotify_cache"):
             os.remove(".spotify_cache")
+        # Clear module cache so private playlist data doesn't leak after logout
+        with _cache_lock:
+            _cache.clear()
 
     @ttl_cache(seconds=60)
     def get_current_user(self):
@@ -125,7 +155,6 @@ class SpotifyService:
 
     @ttl_cache(seconds=300)
     def search_full(self, query: str, artist_limit: int = 10, track_limit: int = 20):
-        # 1. Original query
         result = self._raw_search_full(query, artist_limit, track_limit)
         if result["artists"] or result["tracks"]:
             result["query"] = query
@@ -133,7 +162,6 @@ class SpotifyService:
             result["corrected"] = False
             return result
 
-        # 2. Word-level fallback
         words = [w for w in query.split() if len(w) >= 4]
         for word in sorted(words, key=len, reverse=True)[:2]:
             result = self._raw_search_full(word, artist_limit, track_limit)
@@ -143,7 +171,6 @@ class SpotifyService:
                 result["corrected"] = True
                 return result
 
-        # 3. Delete-one-character from the longest word (fixes "browm" → "brown")
         longest = max(query.split(), key=len) if query.split() else ""
         if len(longest) >= 5:
             for i in range(len(longest)):
@@ -298,32 +325,61 @@ class SpotifyService:
             "owner": p["owner"]["display_name"],
         } for p in results["items"] if p]
 
-    @ttl_cache(seconds=300)
-    def get_playlist(self, playlist_id: str):
-        playlist = self.sp.playlist(playlist_id)
+    # ------------------------------------------------------------------ #
+    # Playlists — shared fetcher + public/user variants
+    # ------------------------------------------------------------------ #
+    def _fetch_playlist_data(self, sp, playlist_id: str):
+        """Fetch playlist data using the given spotipy client."""
+        playlist = sp.playlist(playlist_id)
         tracks = []
-        page = playlist["tracks"]
+        page = playlist.get("tracks") or {}
         while True:
-            for item in page["items"]:
-                t = item.get("track")
+            items = page.get("items") or []
+            for item in items:
+                t = item.get("track") if isinstance(item, dict) else None
                 if not t or t.get("is_local"):
                     continue
-                tracks.append(_fmt_track(t))
+                try:
+                    tracks.append(_fmt_track(t))
+                except Exception:
+                    continue
             if page.get("next"):
-                page = self.sp.next(page)
+                page = sp.next(page) or {}
             else:
                 break
+
+        owner = playlist.get("owner") or {}
         return {
             "playlist": {
                 "id": playlist["id"],
                 "name": playlist["name"],
-                "cover": playlist["images"][0]["url"] if playlist["images"] else None,
-                "owner": playlist["owner"]["display_name"],
-                "total_tracks": playlist["tracks"]["total"],
+                "cover": playlist["images"][0]["url"] if playlist.get("images") else None,
+                "owner": owner.get("display_name", "Unknown"),
+                "total_tracks": (playlist.get("tracks") or {}).get("total", len(tracks)),
                 "description": (playlist.get("description") or "").strip(),
+                "url": (playlist.get("external_urls") or {}).get("spotify"),
             },
             "tracks": tracks,
         }
+
+    @ttl_cache(seconds=300)
+    def get_playlist(self, playlist_id: str):
+        """User-auth fetch. Required for private playlists."""
+        return self._fetch_playlist_data(self.sp, playlist_id)
+
+    @ttl_cache(seconds=300)
+    def get_playlist_public(self, playlist_id: str):
+        """
+        Works for any playlist:
+        - If logged in: try user auth first (private playlists work too).
+        - Fall back to client-credentials (public playlists only, no login needed).
+        """
+        if self.is_logged_in():
+            try:
+                return self._fetch_playlist_data(self.sp, playlist_id)
+            except Exception:
+                pass
+        return self._fetch_playlist_data(self._get_cc_client(), playlist_id)
 
     @ttl_cache(seconds=120)
     def get_liked_songs(self, limit: int = 50):

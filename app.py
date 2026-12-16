@@ -63,7 +63,6 @@ _YT_URL_RE = re.compile(
 
 
 def _yt_id_from_tags(audio):
-    """Scan every tag value for a YouTube URL and extract the 11-char video ID."""
     if audio is None or not getattr(audio, 'tags', None):
         return None
     for tag in audio.tags.values():
@@ -132,7 +131,7 @@ def me():
         return jsonify({"logged_in": False})
 
 
-# ---------------- Local cover art (multi-tier fallback) ----------------
+# ---------------- Local cover art (5-tier fallback) ----------------
 @app.route('/api/local/cover')
 def local_cover():
     rel = request.args.get('path', '')
@@ -148,18 +147,15 @@ def local_cover():
     cache_key = hashlib.md5(rel.encode("utf-8")).hexdigest()
     cache_file = cache_dir / f"{cache_key}.jpg"
 
-    # ---- 1) Cache hit ----
+    # 1) Cache hit
     if cache_file.is_file() and cache_file.stat().st_size > 0:
         return send_file(str(cache_file), mimetype='image/jpeg')
 
-    # ---- 2) Sidecar image next to the audio file ----
-    # Matches:  song.mp3  →  song.jpg / song.jpeg / song.png / song.webp
-    #           song.mp3  →  song.mp3.jpg (yt-dlp style)
+    # 2) Sidecar image next to the audio file
     for ext, mime in (('.jpg', 'image/jpeg'), ('.jpeg', 'image/jpeg'),
                       ('.png', 'image/png'), ('.webp', 'image/webp')):
-        candidates = (target.with_suffix(ext),
-                      target.parent / (target.stem + ext))
-        for candidate in candidates:
+        for candidate in (target.with_suffix(ext),
+                          target.parent / (target.stem + ext)):
             if candidate.is_file() and candidate.stat().st_size > 0:
                 try:
                     data = candidate.read_bytes()
@@ -168,7 +164,7 @@ def local_cover():
                 except Exception:
                     pass
 
-    # ---- 3) Embedded artwork (ID3 / MP4 / FLAC) ----
+    # 3) Embedded artwork
     audio = None
     try:
         from mutagen import File as MutaFile
@@ -177,7 +173,6 @@ def local_cover():
         logger.debug(f"mutagen open failed for {rel}: {e}")
 
     if audio and getattr(audio, 'tags', None):
-        # ID3 APIC frames
         for tag in audio.tags.values():
             if hasattr(tag, 'data'):
                 try:
@@ -191,8 +186,6 @@ def local_cover():
                     return send_file(io.BytesIO(data), mimetype=mime)
                 except Exception:
                     continue
-
-        # MP4/M4A 'covr'
         try:
             covr = audio.tags.get('covr')
             if covr:
@@ -206,8 +199,6 @@ def local_cover():
                 return send_file(io.BytesIO(data), mimetype=mime)
         except Exception:
             pass
-
-        # FLAC pictures
         try:
             pictures = getattr(audio, 'pictures', None)
             if pictures:
@@ -221,11 +212,10 @@ def local_cover():
         except Exception:
             pass
 
-    # ---- 4) Extract YouTube video ID from metadata tags → fetch thumbnail ----
+    # 4) Extract YouTube video ID from metadata tags → fetch thumbnail
     vid = _yt_id_from_tags(audio) if audio else None
     if not vid:
         vid = _yt_id_from_filename(target.stem)
-
     if vid:
         url = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
         try:
@@ -236,7 +226,7 @@ def local_cover():
         except Exception as e:
             logger.debug(f"YT thumb fetch failed for {vid}: {e}")
 
-    # ---- 5) YouTube search fallback by artist + title ----
+    # 5) YouTube search fallback by artist + title
     if rel.startswith("YouTube/"):
         try:
             parts = rel.split('/')
@@ -338,11 +328,19 @@ def api_user_playlists():
 
 @app.route("/api/playlist/<playlist_id>")
 def api_playlist(playlist_id):
-    if not spotify.is_logged_in():
-        return jsonify({"error": "not logged in"}), 401
+    """
+    Public-aware playlist fetch.
+    - Logged in: user auth (private playlists work)
+    - Not logged in: client-credentials (public playlists work)
+    """
     try:
-        return jsonify(spotify.get_playlist(playlist_id))
+        return jsonify(spotify.get_playlist_public(playlist_id))
     except Exception as e:
+        msg = str(e).lower()
+        if "404" in msg or "not found" in msg:
+            return jsonify({
+                "error": "Playlist not found or is private. Log in to access private playlists.",
+            }), 404
         return jsonify({"error": str(e)}), 500
 
 @app.route("/api/user/liked")
@@ -677,9 +675,9 @@ def api_stats():
     size = 0
     if os.path.isdir(DOWNLOAD_DIR):
         for root, _, files in os.walk(DOWNLOAD_DIR):
+            if os.path.basename(root) == ".covers":
+                continue
             for f in files:
-                if os.path.basename(root) == ".covers":
-                    continue
                 try:
                     size += os.path.getsize(os.path.join(root, f))
                 except OSError:
@@ -694,7 +692,6 @@ def api_stats():
 
 
 # ---------------- Local Files & Library ----------------
-
 AUDIO_EXTENSIONS = {".mp3", ".m4a", ".flac", ".opus", ".wav", ".ogg"}
 
 
@@ -704,13 +701,11 @@ def _scan_local_tracks():
 
     tracks = []
     for root, _, files in os.walk(DOWNLOAD_DIR):
-        # Skip cover cache folder
         if os.path.basename(root) == ".covers":
             continue
         for f in files:
             if os.path.splitext(f)[1].lower() not in AUDIO_EXTENSIONS:
                 continue
-
             full = os.path.join(root, f)
             rel = os.path.relpath(full, DOWNLOAD_DIR).replace("\\", "/")
             parts = rel.split("/")
