@@ -75,20 +75,16 @@ function formatRelative(iso) {
 }
 
 // ============================================================
-// Playlist / Channel URL parsers — CHANGED
+// Playlist / Channel URL parsers
 // ============================================================
 function parseSpotifyPlaylistUrl(text) {
     const t = String(text || '').trim();
-    // open.spotify.com/playlist/ID or /intl-en/playlist/ID
     const urlMatch = t.match(/open\.spotify\.com\/(?:intl-[a-z]+\/)?playlist\/([a-zA-Z0-9]{15,})/);
     if (urlMatch) return urlMatch[1];
-    // open.spotify.com/embed/playlist/ID
     const embedMatch = t.match(/open\.spotify\.com\/embed\/playlist\/([a-zA-Z0-9]{15,})/);
     if (embedMatch) return embedMatch[1];
-    // spotify:playlist:ID
     const uriMatch = t.match(/^spotify:playlist:([a-zA-Z0-9]{15,})$/);
     if (uriMatch) return uriMatch[1];
-    // playlist/ID or playlist:ID
     const shortMatch = t.match(/^playlist[\/:]([a-zA-Z0-9]{15,})$/);
     if (shortMatch) return shortMatch[1];
     return null;
@@ -123,7 +119,6 @@ function parseYouTubeChannelUrl(text) {
     return null;
 }
 
-// CHANGED — confirmation dialog for large playlist downloads
 function confirmLargeBulkDownload(count, label) {
     if (count <= 20) return true;
     const plural = count === 1 ? '' : 's';
@@ -718,8 +713,8 @@ async function checkAuth() {
             isLoggedIn = false;
             if (libraryTab) libraryTab.style.display = 'none';
             if (activeTab === 'spotify') {
-                searchInput.disabled = true;
-                searchInput.placeholder = "Log in to search...";
+                searchInput.disabled = false;
+                searchInput.placeholder = "Paste a Spotify playlist URL… or log in to search";
             }
             authContainer.innerHTML = `<a href="/login" class="btn-primary login-btn">Login with Spotify</a>`;
         }
@@ -743,8 +738,63 @@ async function loadSettings() {
 }
 
 // ============================================================
-// Tabs — CHANGED (clearer playlist hints)
+// Tabs — Single search/URL bar in header; clean empty hero
 // ============================================================
+function renderHeroEmptyState(name) {
+    const main = document.getElementById('main');
+    const searchInput = document.getElementById('search');
+
+    if (name === 'youtube') {
+        main.innerHTML = `
+            <div class="hero">
+                <h1>YouTube Search</h1>
+                <p>Search YouTube to download audio, or paste a playlist or channel URL in the search bar above.</p>
+                <div style="margin-top:20px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+                    <button class="btn-primary" id="hero-focus-search">Search or Paste URL</button>
+                    <button class="btn-icon" data-sample="lofi hip hop radio">Try "lofi hip hop radio"</button>
+                    <button class="btn-icon" data-sample="synthwave mix">Try "synthwave mix"</button>
+                </div>
+                <p style="font-size:13px;color:var(--muted);margin-top:14px">
+                    Supports video links, playlist URLs (<code>?list=…</code>), and channel URLs (<code>youtube.com/@handle</code>) — no login required.
+                </p>
+            </div>`;
+    } else {
+        main.innerHTML = `
+            <div class="hero">
+                <h1>Spotify Discovery</h1>
+                <p>Search an artist or song, or paste a Spotify playlist URL in the search bar above.</p>
+                <div style="margin-top:20px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
+                    <button class="btn-primary" id="hero-focus-search">${isLoggedIn ? 'Search or Paste URL' : 'Paste Playlist URL'}</button>
+                    ${isLoggedIn ? `
+                        <button class="btn-icon" data-sample="Daft Punk">Try "Daft Punk"</button>
+                        <button class="btn-icon" data-sample="Tame Impala">Try "Tame Impala"</button>
+                    ` : ''}
+                </div>
+                <p style="font-size:13px;color:var(--muted);margin-top:14px">
+                    Public playlists work without login. Log in to search catalogues and access private playlists.
+                </p>
+            </div>`;
+    }
+
+    document.getElementById('hero-focus-search')?.addEventListener('click', () => {
+        if (searchInput.disabled && name === 'spotify') {
+            toast('Log in to search Spotify, or paste a public playlist URL into the search bar.');
+            return;
+        }
+        searchInput.focus();
+        searchInput.select();
+    });
+
+    main.querySelectorAll('[data-sample]').forEach(btn => {
+        btn.addEventListener('click', () => {
+            const q = btn.dataset.sample;
+            searchInput.disabled = false;
+            searchInput.value = q;
+            performSearch(q);
+        });
+    });
+}
+
 function setActiveTab(name) {
     document.querySelectorAll('.tab').forEach(t =>
         t.classList.toggle('active', t.dataset.tab === name)
@@ -753,10 +803,9 @@ function setActiveTab(name) {
 
     const searchWrap = document.querySelector('.search-wrap');
     const searchInput = document.getElementById('search');
-    const main = document.getElementById('main');
 
     document.getElementById('suggestions').classList.remove('show');
-    search.value = '';
+    searchInput.value = '';
 
     if (name === 'library') {
         searchWrap.style.visibility = 'hidden';
@@ -773,66 +822,14 @@ function setActiveTab(name) {
     if (name === 'youtube') {
         searchInput.disabled = false;
         searchInput.placeholder = "Search YouTube, or paste a playlist / channel URL… (press Enter)";
-        main.innerHTML = `
-            <div class="hero">
-                <h1>YouTube Search</h1>
-                <p>Search YouTube to download audio, or paste a playlist or channel URL to download the whole thing.</p>
-                <div class="playlist-url-row">
-                    <input type="text" id="youtube-playlist-url"
-                           placeholder="Paste YouTube playlist URL (https://www.youtube.com/playlist?list=…)">
-                    <button class="btn-primary" id="load-youtube-playlist-btn">Load Playlist</button>
-                </div>
-                <p style="font-size:13px;color:var(--muted);margin-top:12px">
-                    Also works for channel URLs (https://www.youtube.com/@handle) — no login required.
-                </p>
-            </div>`;
-        const inp = document.getElementById('youtube-playlist-url');
-        const btn = document.getElementById('load-youtube-playlist-btn');
-        btn.onclick = () => {
-            const url = inp.value.trim();
-            if (!url) return;
-            if (parseYouTubePlaylistUrl(url)) { loadYouTubePlaylist(url); return; }
-            const ch = parseYouTubeChannelUrl(url);
-            if (ch) { loadYouTubeChannel(ch.url, ch.name); return; }
-            toast('Not a valid YouTube playlist or channel URL', 'error');
-        };
-        inp.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter') { e.preventDefault(); btn.click(); }
-        });
     } else {
-        searchInput.disabled = !isLoggedIn;
+        searchInput.disabled = false;
         searchInput.placeholder = isLoggedIn
             ? "Search artists, songs, or paste a Spotify playlist URL… (press Enter)"
-            : "Log in to search, or paste a playlist URL below";
-        main.innerHTML = `
-            <div class="hero">
-                <h1>Spotify Discovery</h1>
-                <p>Search an artist to see their top tracks, or paste a playlist URL to download the whole playlist.</p>
-                <div class="playlist-url-row">
-                    <input type="text" id="spotify-playlist-url"
-                           placeholder="Paste Spotify playlist URL (https://open.spotify.com/playlist/…)">
-                    <button class="btn-primary" id="load-spotify-playlist-btn">Load Playlist</button>
-                </div>
-                <p style="font-size:13px;color:var(--muted);margin-top:12px">
-                    Public playlists work without login. Log in to access your own private playlists.
-                </p>
-            </div>`;
-        const inp = document.getElementById('spotify-playlist-url');
-        const btn = document.getElementById('load-spotify-playlist-btn');
-        btn.onclick = () => {
-            const url = inp.value.trim();
-            if (!url) return;
-            const id = parseSpotifyPlaylistUrl(url);
-            if (!id) {
-                toast('Not a valid Spotify playlist URL', 'error');
-                return;
-            }
-            loadPlaylist(id, { fromSearch: true });
-        };
-        inp.addEventListener('keydown', (e) => {
-            if (e.key === 'Enter') { e.preventDefault(); btn.click(); }
-        });
+            : "Paste a Spotify playlist URL… or log in to search";
     }
+
+    renderHeroEmptyState(name);
 }
 
 document.querySelectorAll('.tab').forEach(tab => {
@@ -1045,7 +1042,7 @@ document.addEventListener('click', (e) => {
 });
 
 // ============================================================
-// Full search — CHANGED (channel + playlist URL detection)
+// Full search — channel + playlist URL detection
 // ============================================================
 async function performSearch(query) {
     lastSearchQuery = query;
@@ -1431,7 +1428,7 @@ function renderMoreChannelVideos(data, channelUrl, channelName) {
 }
 
 // ============================================================
-// YouTube playlist — CHANGED (total duration, quick-download buttons)
+// YouTube playlist
 // ============================================================
 async function loadYouTubePlaylist(url) {
     const main = document.getElementById('main');
@@ -1917,7 +1914,7 @@ function renderLibrary() {
 }
 
 // ============================================================
-// Spotify playlist — CHANGED (total duration, quick buttons, better errors)
+// Spotify playlist
 // ============================================================
 async function loadPlaylist(playlistId, options = {}) {
     const { fromSearch = false } = options;
