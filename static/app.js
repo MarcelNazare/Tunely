@@ -75,7 +75,7 @@ function formatRelative(iso) {
 }
 
 // ============================================================
-// Playlist / Channel URL parsers
+// Playlist / Channel / Video URL parsers
 // ============================================================
 function parseSpotifyPlaylistUrl(text) {
     const t = String(text || '').trim();
@@ -116,6 +116,34 @@ function parseYouTubeChannelUrl(text) {
             }
         }
     } catch { /* not a URL */ }
+    return null;
+}
+
+function parseYouTubeVideoUrl(text) {
+    const t = String(text || '').trim();
+    try {
+        const url = new URL(t);
+        const host = url.hostname.replace(/^www\./, '').replace(/^m\./, '');
+
+        // https://youtu.be/<id>?si=...
+        if (host === 'youtu.be') {
+            const id = url.pathname.split('/').filter(Boolean)[0];
+            if (id && /^[a-zA-Z0-9_-]{11}$/.test(id)) return id;
+        }
+
+        // https://youtube.com/watch?v=<id> or /shorts/<id> or /live/<id> or /embed/<id>
+        if (host === 'youtube.com' || host.endsWith('.youtube.com')) {
+            const vParam = url.searchParams.get('v');
+            if (vParam && /^[a-zA-Z0-9_-]{11}$/.test(vParam)) return vParam;
+
+            const parts = url.pathname.split('/').filter(Boolean);
+            if (parts.length >= 2 && ['shorts', 'live', 'embed', 'v'].includes(parts[0])) {
+                if (/^[a-zA-Z0-9_-]{11}$/.test(parts[1])) return parts[1];
+            }
+        }
+    } catch { /* not a URL */ }
+
+    if (/^[a-zA-Z0-9_-]{11}$/.test(t)) return t;
     return null;
 }
 
@@ -748,14 +776,14 @@ function renderHeroEmptyState(name) {
         main.innerHTML = `
             <div class="hero">
                 <h1>YouTube Search</h1>
-                <p>Search YouTube to download audio, or paste a playlist or channel URL in the search bar above.</p>
+                <p>Search YouTube to download audio, or paste a video, playlist, or channel URL in the search bar above.</p>
                 <div style="margin-top:20px;display:flex;gap:10px;justify-content:center;flex-wrap:wrap">
                     <button class="btn-primary" id="hero-focus-search">Search or Paste URL</button>
                     <button class="btn-icon" data-sample="lofi hip hop radio">Try "lofi hip hop radio"</button>
                     <button class="btn-icon" data-sample="synthwave mix">Try "synthwave mix"</button>
                 </div>
                 <p style="font-size:13px;color:var(--muted);margin-top:14px">
-                    Supports video links, playlist URLs (<code>?list=…</code>), and channel URLs (<code>youtube.com/@handle</code>) — no login required.
+                    Supports <code>youtu.be/…</code> links, watch/playlist URLs (<code>?list=…</code>), and channel URLs (<code>youtube.com/@handle</code>) — no login required.
                 </p>
             </div>`;
     } else {
@@ -821,7 +849,7 @@ function setActiveTab(name) {
 
     if (name === 'youtube') {
         searchInput.disabled = false;
-        searchInput.placeholder = "Search YouTube, or paste a playlist / channel URL… (press Enter)";
+        searchInput.placeholder = "Search YouTube, or paste a video / playlist / channel URL… (press Enter)";
     } else {
         searchInput.disabled = false;
         searchInput.placeholder = isLoggedIn
@@ -948,6 +976,10 @@ search.addEventListener('input', () => {
     if (q.length < 2) { suggestionsBox.classList.remove('show'); return; }
 
     if (activeTab === 'youtube') {
+        if (parseYouTubeVideoUrl(q) || parseYouTubePlaylistUrl(q) || parseYouTubeChannelUrl(q)) {
+            suggestionsBox.classList.remove('show');
+            return;
+        }
         debounceTimer = setTimeout(async () => {
             try {
                 const [videos, textSuggestions] = await Promise.all([
@@ -1014,7 +1046,7 @@ search.addEventListener('keydown', (e) => {
         e.preventDefault();
         suggestionsBox.classList.remove('show');
         const q = search.value.trim();
-        if (q.length < 2) return;
+        if (!q) return;
         performSearch(q);
     }
 });
@@ -1042,7 +1074,7 @@ document.addEventListener('click', (e) => {
 });
 
 // ============================================================
-// Full search — channel + playlist URL detection
+// Full search — video, channel & playlist URL detection
 // ============================================================
 async function performSearch(query) {
     lastSearchQuery = query;
@@ -1065,6 +1097,11 @@ async function performSearch(query) {
         const ytChannel = parseYouTubeChannelUrl(query);
         if (ytChannel) {
             loadYouTubeChannel(ytChannel.url, ytChannel.name);
+            return;
+        }
+        const ytVideoId = parseYouTubeVideoUrl(query);
+        if (ytVideoId) {
+            renderYouTubeDirectVideo(ytVideoId, query);
             return;
         }
     }
@@ -1090,6 +1127,39 @@ async function performSearch(query) {
     } catch (e) {
         main.innerHTML = `<div class="hero"><p style="color:var(--danger)">Error: ${esc(e.message)}</p></div>`;
     }
+}
+
+function renderYouTubeDirectVideo(videoId, originalInput) {
+    const canonicalUrl = `https://www.youtube.com/watch?v=${videoId}`;
+    const main = document.getElementById('main');
+    const video = {
+        id: videoId,
+        title: `YouTube Video (${videoId})`,
+        channel: 'YouTube',
+        url: canonicalUrl,
+        thumbnail: `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`,
+        duration: null,
+    };
+
+    main.innerHTML = `
+        <div class="search-header">
+            <h1>Direct YouTube Link</h1>
+            <p>${esc(originalInput)}</p>
+        </div>
+        <div class="section">
+            <div class="grid">
+                ${renderChannelVideoCard(video)}
+            </div>
+        </div>`;
+
+    main.querySelectorAll('.yt-dl').forEach(btn => {
+        btn.onclick = (ev) => {
+            ev.stopPropagation();
+            downloadYouTube(btn.dataset.url, btn.dataset.title, btn.dataset.channel);
+        };
+    });
+
+    Selection.render();
 }
 
 // ============================================================
