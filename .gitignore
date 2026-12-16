@@ -2,6 +2,9 @@
 # Tunely Specific
 # =========================
 
+cookies/
+
+
 # Ignore downloaded music files and their folder
 downloads/
 *.mp3

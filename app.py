@@ -377,6 +377,31 @@ def api_user_recent():
 
 
 # ---------------- YouTube ----------------
+@app.route("/api/youtube/auth-status")
+def api_youtube_auth_status():
+    """Report cookie configuration without exposing paths or cookie contents."""
+    try:
+        status = youtube.auth_status()
+        return jsonify({"provider": "youtube", **status})
+    except Exception as e:
+        logger.exception("YouTube auth status check failed")
+        return jsonify({"provider": "youtube", "configured": False,
+                        "valid": False, "message": format_yt_error(e)}), 500
+
+
+@app.route("/api/youtube/test-auth", methods=["POST"])
+def api_youtube_test_auth():
+    """Test the configured session against the account's Likes playlist."""
+    try:
+        result = youtube.test_auth()
+        return jsonify({"provider": "youtube", **result})
+    except Exception as e:
+        logger.warning("YouTube auth test failed: %s", format_yt_error(e))
+        status_code = 429 if is_bot_check_error(e) else 400
+        return jsonify({"provider": "youtube", "authenticated": False,
+                        "message": format_yt_error(e)}), status_code
+
+
 @app.route("/api/youtube/search")
 def api_youtube_search():
     q = request.args.get("q", "").strip()

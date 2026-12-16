@@ -31,17 +31,110 @@ def is_bot_check_error(exc: Exception) -> bool:
 
 
 def format_yt_error(exc: Exception) -> str:
+    message = str(exc)
+    lowered = message.lower()
+    if isinstance(exc, CookieConfigurationError):
+        return f"YouTube cookie configuration error: {message}"
+    if "failed to decrypt with dpapi" in lowered or "dpapi" in lowered:
+        return (
+            "Windows could not decrypt the browser cookies (DPAPI). Make sure "
+            "Tunely is running under the same Windows account as the browser, "
+            "or use a Netscape-format cookie file via YT_COOKIES_FILE."
+        )
     if is_bot_check_error(exc):
         return (
-            "YouTube blocked this request with a bot check. Update yt-dlp, "
-            "avoid VPN/datacenter IPs, slow down bulk requests, or set "
-            "YT_COOKIES_FILE / YT_COOKIES_B64."
+            "YouTube blocked this request with a bot check. Refresh your "
+            "Netscape-format cookies, update yt-dlp, avoid VPN/datacenter IPs, "
+            "and reduce request frequency."
         )
-    return str(exc)
+    if "sign in" in lowered and ("cookies" in lowered or "login" in lowered):
+        return "YouTube requires a valid signed-in session. Refresh the cookie export and try again."
+    return message
+
+
+class CookieConfigurationError(ValueError):
+    """Raised when configured YouTube cookies cannot be used safely."""
+
+
+def _validate_netscape_cookie_text(content: str) -> tuple[bool, str]:
+    lines = content.splitlines()
+    has_header = any(
+        line.strip() in {"# Netscape HTTP Cookie File", "# HTTP Cookie File"}
+        for line in lines[:10]
+    )
+    if not has_header:
+        return False, "Missing Netscape cookie-file header. Export cookies in Netscape format."
+
+    cookie_rows = 0
+    for line in lines:
+        line = line.strip()
+        if not line:
+            continue
+        if line.startswith("#") and not line.startswith("#HttpOnly_"):
+            continue
+        if line.startswith("#HttpOnly_"):
+            line = line[len("#HttpOnly_"):]
+        fields = line.split("\t")
+        if len(fields) != 7:
+            return False, "Malformed cookie row; expected 7 tab-separated fields."
+        if not fields[0] or not fields[2] or not fields[5]:
+            return False, "Cookie row is missing required domain, path, or name fields."
+        if fields[1] not in {"TRUE", "FALSE"} or fields[3] not in {"TRUE", "FALSE"}:
+            return False, "Cookie row has invalid include-subdomains or secure flags."
+        try:
+            int(fields[4])
+        except ValueError:
+            return False, "Cookie row has an invalid expiry value."
+        cookie_rows += 1
+
+    if cookie_rows == 0:
+        return False, "Cookie file contains no cookie records."
+    return True, "Netscape cookie file is valid."
+
+
+def validate_netscape_cookie_file(path: str | Path) -> tuple[bool, str]:
+    """Validate that a cookie file is a non-empty Netscape-format export."""
+    cookie_path = Path(path)
+    if not cookie_path.exists():
+        return False, "Cookie file does not exist."
+    if not cookie_path.is_file():
+        return False, "Cookie path is not a file."
+    try:
+        content = cookie_path.read_text(encoding="utf-8-sig")
+    except (OSError, UnicodeError):
+        return False, "Cookie file could not be read as UTF-8 text."
+    return _validate_netscape_cookie_text(content)
+
+
+def cookie_configuration_status() -> dict:
+    """Return safe cookie configuration metadata without exposing secrets."""
+    configured_path = (os.getenv("YT_COOKIES_FILE") or os.getenv("YTDLP_COOKIES_FILE") or "").strip()
+    b64_raw = (os.getenv("YT_COOKIES_B64") or os.getenv("YTDLP_COOKIES_B64") or "").strip()
+    browser_cfg = (os.getenv("YT_COOKIES_BROWSER") or "").strip()
+
+    if configured_path:
+        path = Path(configured_path)
+        valid, message = validate_netscape_cookie_file(path)
+        return {"configured": True, "source": "file", "valid": valid, "message": message}
+    if b64_raw:
+        try:
+            raw_bytes = base64.b64decode(b64_raw, validate=True)
+            text = raw_bytes.decode("utf-8-sig")
+            valid, message = _validate_netscape_cookie_text(text)
+            return {"configured": True, "source": "base64", "valid": valid,
+                    "message": message if valid else f"Base64 cookie data is invalid: {message}"}
+        except (ValueError, UnicodeError):
+            return {"configured": True, "source": "base64", "valid": False,
+                    "message": "Base64 cookie data is invalid or is not UTF-8 text."}
+    if browser_cfg:
+        return {"configured": True, "source": "browser", "valid": None,
+                "message": "Browser cookie extraction is configured; decryption is verified only by testing."}
+    return {"configured": False, "source": "none", "valid": False,
+            "message": "No YouTube cookie source is configured. Public extraction may still work."}
 
 
 def resolve_cookie_file(explicit_path: str | None = None) -> str | None:
-    """Resolve cookies from an existing file path or base64 env var into /tmp."""
+    """Resolve and validate cookies from a Netscape file or base64 env var."""
     global _cookie_materialized_path
 
     candidates = [
@@ -51,24 +144,33 @@ def resolve_cookie_file(explicit_path: str | None = None) -> str | None:
     ]
     for path_str in candidates:
         if path_str:
-            p = Path(path_str.strip())
-            if p.is_file() and p.stat().st_size > 0:
-                return str(p)
+            p = Path(path_str.strip()).expanduser()
+            if not p.is_file():
+                raise CookieConfigurationError(f"Configured YouTube cookie file was not found: {p}")
+            valid, message = validate_netscape_cookie_file(p)
+            if not valid:
+                raise CookieConfigurationError(message)
+            return str(p.resolve())
 
     b64_raw = (os.getenv("YT_COOKIES_B64") or os.getenv("YTDLP_COOKIES_B64") or "").strip()
     if b64_raw:
         with _cookie_lock:
-            if _cookie_materialized_path and Path(_cookie_materialized_path).is_file():
-                return _cookie_materialized_path
             try:
                 raw_bytes = base64.b64decode(b64_raw, validate=True)
-                tmp_root = Path("/tmp") if Path("/tmp").is_dir() else Path(tempfile.gettempdir())
-                target = tmp_root / "tunely_yt_cookies.txt"
-                target.write_bytes(raw_bytes)
-                _cookie_materialized_path = str(target)
-                return _cookie_materialized_path
             except Exception as e:
-                logger.warning(f"Failed to decode base64 YouTube cookies: {e}")
+                raise CookieConfigurationError("YT_COOKIES_B64 is not valid base64.") from e
+            tmp_root = Path(tempfile.gettempdir())
+            target = tmp_root / "tunely_yt_cookies.txt"
+            try:
+                target.write_bytes(raw_bytes)
+            except OSError as e:
+                raise CookieConfigurationError("Could not materialize the configured YouTube cookie data.") from e
+            valid, message = validate_netscape_cookie_file(target)
+            if not valid:
+                target.unlink(missing_ok=True)
+                raise CookieConfigurationError(message)
+            _cookie_materialized_path = str(target)
+            return _cookie_materialized_path
 
     return None
 
@@ -94,7 +196,13 @@ def _ttl_cache(seconds=180):
 class YouTubeService:
     def __init__(self, download_dir="downloads"):
         self.download_dir = download_dir
-        self.cookies_file = resolve_cookie_file()
+        # A bad cookie configuration must not prevent the rest of Tunely booting.
+        # The status endpoint can report the problem and YouTube requests will fail clearly.
+        try:
+            self.cookies_file = resolve_cookie_file()
+        except CookieConfigurationError as exc:
+            self.cookies_file = None
+            logger.warning("YouTube cookie configuration is invalid: %s", exc)
 
     def build_opts(self, extra_opts: dict | None = None):
         cookie_path = resolve_cookie_file(self.cookies_file)
@@ -378,6 +486,25 @@ class YouTubeService:
         if not filepath or not os.path.exists(filepath):
             raise RuntimeError(f"Downloaded file missing: {filepath}")
         return filepath
+
+    def auth_status(self):
+        """Return safe cookie configuration details; never return cookie data or paths."""
+        return cookie_configuration_status()
+
+    def test_auth(self):
+        """Verify that the configured session can access the signed-in Likes playlist."""
+        opts = self.build_opts({
+            "extract_flat": True,
+            "skip_download": True,
+            "playlistend": 1,
+            "noplaylist": False,
+        })
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info("https://www.youtube.com/playlist?list=LL", download=False)
+        entries = info.get("entries") or []
+        if not entries:
+            raise RuntimeError("YouTube returned no liked videos. The session may be expired or the Likes playlist may be empty/private.")
+        return {"authenticated": True, "message": "YouTube session authenticated successfully."}
 
     def get_stream_url(self, video_id_or_url: str):
         """
