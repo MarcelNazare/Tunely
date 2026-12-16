@@ -15,9 +15,11 @@ from dotenv import load_dotenv
 from spotdl import Spotdl
 
 from spotify_service import SpotifyService
-from youtube_service import YouTubeService
+from youtube_service import YouTubeService, format_yt_error, is_bot_check_error
 from downloader import DownloadManager
 from storage import Storage, Settings
+
+
 
 logging.basicConfig(level=logging.INFO)
 logging.getLogger("urllib3").setLevel(logging.WARNING)
@@ -425,12 +427,12 @@ def youtube_playlist():
     if not url:
         return jsonify({"error": "url required"}), 400
     try:
-        with yt_dlp.YoutubeDL({
-            "quiet": True,
-            "no_warnings": True,
+        opts = youtube.build_opts({
             "extract_flat": True,
             "skip_download": True,
-        }) as ydl:
+            "noplaylist": False,
+        })
+        with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=False)
 
         if info is None:
@@ -460,7 +462,8 @@ def youtube_playlist():
         return jsonify({"playlist": playlist, "videos": videos, "has_more": False})
     except Exception as e:
         logger.error(f"/api/youtube/playlist failed: {e}")
-        return jsonify({"error": str(e)}), 500
+        status_code = 429 if is_bot_check_error(e) else 500
+        return jsonify({"error": format_yt_error(e)}), status_code
 
 
 @app.route("/api/play/youtube/<video_id>")

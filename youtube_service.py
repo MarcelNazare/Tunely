@@ -1,16 +1,76 @@
-import os
-import time
-import threading
-import yt_dlp
-import requests
-
+import base64
 import logging
+import os
+import tempfile
+import threading
+import time
+from pathlib import Path
+
+import requests
+import yt_dlp
+
 logger = logging.getLogger("tunely")
 
 _cache = {}
 _cache_lock = threading.Lock()
+_cookie_materialized_path = None
+_cookie_lock = threading.Lock()
 
 SUGGEST_URL = "https://suggestqueries.google.com/complete/search"
+BOT_CHECK_MARKERS = (
+    "sign in to confirm you\u2019re not a bot",
+    "sign in to confirm you're not a bot",
+    "confirm you\u2019re not a bot",
+    "confirm you're not a bot",
+)
+
+
+def is_bot_check_error(exc: Exception) -> bool:
+    msg = str(exc).lower()
+    return any(marker in msg for marker in BOT_CHECK_MARKERS)
+
+
+def format_yt_error(exc: Exception) -> str:
+    if is_bot_check_error(exc):
+        return (
+            "YouTube blocked this request with a bot check. Update yt-dlp, "
+            "avoid VPN/datacenter IPs, slow down bulk requests, or set "
+            "YT_COOKIES_FILE / YT_COOKIES_B64."
+        )
+    return str(exc)
+
+
+def resolve_cookie_file(explicit_path: str | None = None) -> str | None:
+    """Resolve cookies from an existing file path or base64 env var into /tmp."""
+    global _cookie_materialized_path
+
+    candidates = [
+        explicit_path,
+        os.getenv("YT_COOKIES_FILE"),
+        os.getenv("YTDLP_COOKIES_FILE"),
+    ]
+    for path_str in candidates:
+        if path_str:
+            p = Path(path_str.strip())
+            if p.is_file() and p.stat().st_size > 0:
+                return str(p)
+
+    b64_raw = (os.getenv("YT_COOKIES_B64") or os.getenv("YTDLP_COOKIES_B64") or "").strip()
+    if b64_raw:
+        with _cookie_lock:
+            if _cookie_materialized_path and Path(_cookie_materialized_path).is_file():
+                return _cookie_materialized_path
+            try:
+                raw_bytes = base64.b64decode(b64_raw, validate=True)
+                tmp_root = Path("/tmp") if Path("/tmp").is_dir() else Path(tempfile.gettempdir())
+                target = tmp_root / "tunely_yt_cookies.txt"
+                target.write_bytes(raw_bytes)
+                _cookie_materialized_path = str(target)
+                return _cookie_materialized_path
+            except Exception as e:
+                logger.warning(f"Failed to decode base64 YouTube cookies: {e}")
+
+    return None
 
 
 def _ttl_cache(seconds=180):
@@ -34,19 +94,36 @@ def _ttl_cache(seconds=180):
 class YouTubeService:
     def __init__(self, download_dir="downloads"):
         self.download_dir = download_dir
-        self.cookies_file = os.getenv("YT_COOKIES_FILE")
+        self.cookies_file = resolve_cookie_file()
 
-    def _base_opts(self):
+    def build_opts(self, extra_opts: dict | None = None):
+        cookie_path = resolve_cookie_file(self.cookies_file)
+        if cookie_path:
+            self.cookies_file = cookie_path
+
         opts = {
             "quiet": True,
             "no_warnings": True,
             "noplaylist": True,
             "extract_flat": False,
             "socket_timeout": 15,
+            "retries": 2,
+            "sleep_interval_requests": float(os.getenv("YT_SLEEP_REQUESTS", "0.5")),
         }
-        if self.cookies_file and os.path.exists(self.cookies_file):
-            opts["cookiefile"] = self.cookies_file
+
+        browser_cfg = (os.getenv("YT_COOKIES_BROWSER") or "").strip()
+        if cookie_path:
+            opts["cookiefile"] = cookie_path
+        elif browser_cfg:
+            parts = [part.strip() for part in browser_cfg.split(":", 1)]
+            opts["cookiesfrombrowser"] = tuple(parts) if len(parts) == 2 else (parts[0],)
+
+        if extra_opts:
+            opts.update(extra_opts)
         return opts
+
+    def _base_opts(self):
+        return self.build_opts()
 
     @_ttl_cache(seconds=300)
     def _suggest_queries(self, query: str, limit: int = 5):
@@ -72,7 +149,7 @@ class YouTubeService:
         return self._suggest_queries(query, limit=limit)
 
     def _raw_search(self, query: str, limit: int):
-        opts = {**self._base_opts(), "extract_flat": True, "playlistend": limit}
+        opts = self.build_opts({"extract_flat": True, "playlistend": limit})
         search_url = f"ytsearch{limit}:{query}"
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(search_url, download=False)
@@ -94,7 +171,7 @@ class YouTubeService:
         return results
 
     def _raw_search_full(self, query: str, limit: int):
-        opts = {**self._base_opts(), "extract_flat": True, "playlistend": limit}
+        opts = self.build_opts({"extract_flat": True, "playlistend": limit})
         search_url = f"ytsearch{limit}:{query}"
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(search_url, download=False)
@@ -192,7 +269,7 @@ class YouTubeService:
         return result
 
     # ------------------------------------------------------------------ #
-    # NEW: Browse an artist's channel catalog
+    # Browse an artist's channel catalog
     # ------------------------------------------------------------------ #
     @_ttl_cache(seconds=300)
     def get_channel(self, channel_url: str, offset: int = 0, limit: int = 30):
@@ -208,17 +285,15 @@ class YouTubeService:
             base = base[: -len("/videos")]
         url = f"{base}/videos"
 
-        opts = {
-            **self._base_opts(),
+        opts = self.build_opts({
             "extract_flat": True,
-            "playliststart": offset + 1,          # 1-indexed
+            "playliststart": offset + 1,
             "playlistend": offset + limit,
-        }
+        })
 
         with yt_dlp.YoutubeDL(opts) as ydl:
             info = ydl.extract_info(url, download=False)
 
-        # Channel metadata
         avatar = None
         if info.get("thumbnails"):
             avatar = info["thumbnails"][-1].get("url")
@@ -232,7 +307,6 @@ class YouTubeService:
             "followers": info.get("channel_follower_count"),
         }
 
-        # Videos
         videos = []
         for e in (info.get("entries") or []):
             if not e:
@@ -268,8 +342,7 @@ class YouTubeService:
         )
         quality_num = quality.replace("k", "") if fmt == "mp3" else "0"
 
-        opts = {
-            **self._base_opts(),
+        opts = self.build_opts({
             "format": "bestaudio/best",
             "outtmpl": outtmpl,
             "postprocessors": [
@@ -283,7 +356,7 @@ class YouTubeService:
             ],
             "writethumbnail": True,
             "addmetadata": True,
-        }
+        })
         if artist_hint and title_hint:
             opts["postprocessor_args"] = {
                 "FFmpegMetadata": [
@@ -292,8 +365,11 @@ class YouTubeService:
                 ],
             }
 
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(video_url, download=True)
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(video_url, download=True)
+        except Exception as e:
+            raise RuntimeError(format_yt_error(e)) from e
 
         requested = info.get("requested_downloads") or []
         if not requested:
@@ -312,18 +388,15 @@ class YouTubeService:
         if len(video_id_or_url) == 11 and not video_id_or_url.startswith("http"):
             url = f"https://www.youtube.com/watch?v={video_id_or_url}"
 
-        opts = {
-            **self._base_opts(),
+        opts = self.build_opts({
             "format": "bestaudio/best",
             "noplaylist": True,
-        }
+        })
 
         try:
             with yt_dlp.YoutubeDL(opts) as ydl:
                 info = ydl.extract_info(url, download=False)
 
-            # yt-dlp puts the chosen format's URL in info["url"] when a single
-            # format matches, otherwise we need to scan info["formats"].
             stream_url = info.get("url")
             if not stream_url:
                 for f in info.get("formats", []):
@@ -340,5 +413,5 @@ class YouTubeService:
                 info.get("uploader") or info.get("channel") or "",
             )
         except Exception as e:
-            logger.warning(f"Stream extraction failed for {url}: {e}")
+            logger.warning(f"Stream extraction failed for {url}: {format_yt_error(e)}")
             return None, None, None
