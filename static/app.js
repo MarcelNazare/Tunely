@@ -75,6 +75,33 @@ function formatRelative(iso) {
 }
 
 // ============================================================
+// Playlist URL parsers
+// ============================================================
+function parseSpotifyPlaylistUrl(text) {
+    const t = String(text || '').trim();
+    const urlMatch = t.match(/open\.spotify\.com\/playlist\/([a-zA-Z0-9]+)/);
+    if (urlMatch) return urlMatch[1];
+    const uriMatch = t.match(/^spotify:playlist:([a-zA-Z0-9]+)$/);
+    if (uriMatch) return uriMatch[1];
+    const shortMatch = t.match(/^playlist[\/:]([a-zA-Z0-9]+)$/);
+    if (shortMatch) return shortMatch[1];
+    return null;
+}
+
+function parseYouTubePlaylistUrl(text) {
+    const t = String(text || '').trim();
+    try {
+        const url = new URL(t);
+        if (url.hostname.includes('youtube.com') || url.hostname === 'youtu.be') {
+            const list = url.searchParams.get('list');
+            if (list) return list;
+        }
+    } catch { /* not a URL */ }
+    if (/^(PL|UU|LL|FL|OL)[a-zA-Z0-9_-]{10,}$/.test(t)) return t;
+    return null;
+}
+
+// ============================================================
 // Player — unified audio player (local | preview | stream)
 // ============================================================
 const Player = {
@@ -141,7 +168,6 @@ const Player = {
 
     async playStream(provider, identifier, title, artist) {
         try {
-            // Show loading state in the player bar
             document.getElementById('player-bar').style.display = 'flex';
             document.body.classList.add('has-player');
             document.getElementById('player-title').textContent = title || 'Loading…';
@@ -259,9 +285,20 @@ const Player = {
         document.getElementById('player-title').textContent = t.title || '—';
         const parts = [t.artist, t.album].filter(Boolean);
         document.getElementById('player-artist').textContent = parts.join(' — ') || '—';
-        document.getElementById('player-cover').textContent =
-            t.provider === 'youtube' ? '📺' :
-            t.provider === 'spotify' ? '🎵' : '💾';
+
+        const coverEl = document.getElementById('player-cover');
+        const emoji = t.provider === 'youtube' ? '📺' :
+                      t.provider === 'spotify' ? '🎵' : '💾';
+        const coverUrl = t.cover
+            ? t.cover
+            : (t.path ? `/api/local/cover?path=${encodeURIComponent(t.path)}` : null);
+
+        if (coverUrl) {
+            coverEl.innerHTML = `<img src="${esc(coverUrl)}" alt=""
+                onerror="this.style.display='none';this.parentElement.textContent='${emoji}'">`;
+        } else {
+            coverEl.textContent = emoji;
+        }
     },
 
     _updateModeUI() {
@@ -319,7 +356,7 @@ const Player = {
 };
 
 // ============================================================
-// Global .play-track handler (delegated — works for new cards)
+// Global .play-track handler
 // ============================================================
 document.addEventListener('click', (e) => {
     const btn = e.target.closest('.play-track');
@@ -422,10 +459,19 @@ function renderMyMusic(tracks) {
 
 function renderLocalTrackCard(t) {
     const isCurrent = Player.current()?.path === t.path;
+    const emoji = t.provider === 'youtube' ? '📺' : '🎵';
+    // Prefer the cover URL returned by the API; otherwise ask the backend
+    // for embedded artwork. Either one can 404 — we fall back to the emoji.
+    const coverUrl = t.cover
+        ? t.cover
+        : `/api/local/cover?path=${encodeURIComponent(t.path)}`;
+
     return `
         <div class="card ${isCurrent ? 'playing' : ''}">
-            <div class="img-placeholder" style="aspect-ratio:1;background:linear-gradient(135deg,#1e1e24,#3a3a44);display:flex;align-items:center;justify-content:center;font-size:48px;color:#666">
-                ${t.provider === 'youtube' ? '📺' : '🎵'}
+            <div class="cover-wrap">
+                <img src="${esc(coverUrl)}" loading="lazy" alt=""
+                     onerror="this.style.display='none';this.nextElementSibling.style.display='flex'">
+                <div class="cover-fallback" style="display:none">${emoji}</div>
             </div>
             <h3 title="${esc(t.title)}">${esc(t.title)}</h3>
             <div class="sub" title="${esc(t.album || t.artist)}">${esc(t.album || t.artist)} · ${formatBytes(t.size)}</div>
@@ -629,7 +675,7 @@ async function checkAuth() {
             if (libraryTab) libraryTab.style.display = '';
             if (activeTab === 'spotify') {
                 searchInput.disabled = false;
-                searchInput.placeholder = "Search artists or songs… (press Enter)";
+                searchInput.placeholder = "Search artists, songs, or paste a Spotify playlist URL… (press Enter)";
             }
             authContainer.innerHTML = `
                 <div class="user-profile">
@@ -695,14 +741,61 @@ function setActiveTab(name) {
 
     if (name === 'youtube') {
         searchInput.disabled = false;
-        searchInput.placeholder = "Search YouTube… (press Enter)";
-        main.innerHTML = `<div class="hero"><h1>YouTube Search</h1><p>Search YouTube to download audio directly with metadata embedded.</p></div>`;
+        searchInput.placeholder = "Search YouTube or paste a playlist URL… (press Enter)";
+        main.innerHTML = `
+            <div class="hero">
+                <h1>YouTube Search</h1>
+                <p>Search YouTube to download audio, or paste a playlist URL to download the whole playlist.</p>
+                <div class="playlist-url-row">
+                    <input type="text" id="youtube-playlist-url"
+                           placeholder="Paste YouTube playlist URL (https://www.youtube.com/playlist?list=…)">
+                    <button class="btn-primary" id="load-youtube-playlist-btn">Load Playlist</button>
+                </div>
+            </div>`;
+        const inp = document.getElementById('youtube-playlist-url');
+        const btn = document.getElementById('load-youtube-playlist-btn');
+        btn.onclick = () => {
+            const url = inp.value.trim();
+            if (!url) return;
+            if (!parseYouTubePlaylistUrl(url)) {
+                toast('Not a valid YouTube playlist URL', 'error');
+                return;
+            }
+            loadYouTubePlaylist(url);
+        };
+        inp.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') { e.preventDefault(); btn.click(); }
+        });
     } else {
         searchInput.disabled = !isLoggedIn;
         searchInput.placeholder = isLoggedIn
-            ? "Search artists or songs… (press Enter)"
+            ? "Search artists, songs, or paste a Spotify playlist URL… (press Enter)"
             : "Log in to search...";
-        main.innerHTML = `<div class="hero"><h1>Spotify Discovery</h1><p>Search an artist to see their top 100 tracks and full discography.</p></div>`;
+        main.innerHTML = `
+            <div class="hero">
+                <h1>Spotify Discovery</h1>
+                <p>Search an artist to see their top tracks, or paste a playlist URL to download the whole playlist.</p>
+                <div class="playlist-url-row">
+                    <input type="text" id="spotify-playlist-url"
+                           placeholder="Paste Spotify playlist URL (https://open.spotify.com/playlist/…)">
+                    <button class="btn-primary" id="load-spotify-playlist-btn">Load Playlist</button>
+                </div>
+            </div>`;
+        const inp = document.getElementById('spotify-playlist-url');
+        const btn = document.getElementById('load-spotify-playlist-btn');
+        btn.onclick = () => {
+            const url = inp.value.trim();
+            if (!url) return;
+            const id = parseSpotifyPlaylistUrl(url);
+            if (!id) {
+                toast('Not a valid Spotify playlist URL', 'error');
+                return;
+            }
+            loadPlaylist(id, { fromSearch: true });
+        };
+        inp.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter') { e.preventDefault(); btn.click(); }
+        });
     }
 }
 
@@ -922,6 +1015,23 @@ async function performSearch(query) {
     lastSearchQuery = query;
     SearchHistory.add(query);
     const main = document.getElementById('main');
+
+    // --- Playlist URL shortcuts ---
+    if (activeTab === 'spotify') {
+        const playlistId = parseSpotifyPlaylistUrl(query);
+        if (playlistId) {
+            loadPlaylist(playlistId, { fromSearch: true });
+            return;
+        }
+    }
+    if (activeTab === 'youtube') {
+        const ytPlaylist = parseYouTubePlaylistUrl(query);
+        if (ytPlaylist) {
+            loadYouTubePlaylist(query);
+            return;
+        }
+    }
+
     main.innerHTML = `<div class="hero"><div class="spinner"></div><p>Searching…</p></div>`;
 
     if (activeTab === 'youtube') {
@@ -1272,6 +1382,73 @@ function renderMoreChannelVideos(data, channelUrl, channelName) {
             loadYouTubeChannel(channelUrl, channelName, totalNow, true);
         };
     }
+
+    Selection.render();
+}
+
+// ============================================================
+// YouTube playlist
+// ============================================================
+async function loadYouTubePlaylist(url) {
+    const main = document.getElementById('main');
+    main.innerHTML = `<div class="hero"><div class="spinner"></div><p>Loading playlist…</p></div>`;
+    try {
+        const data = await api(`/api/youtube/playlist?url=${encodeURIComponent(url)}`);
+        renderYouTubePlaylist(data, url);
+    } catch (e) {
+        main.innerHTML = `
+            <div class="hero">
+                <p style="color:var(--danger)">Error: ${esc(e.message)}</p>
+                <p style="color:var(--muted);margin-top:16px;font-size:13px">
+                    YouTube playlist support requires a backend endpoint:
+                    <code>/api/youtube/playlist?url=…</code>
+                </p>
+            </div>`;
+    }
+}
+
+function renderYouTubePlaylist(data, url) {
+    const { playlist = {}, videos = [] } = data;
+    const main = document.getElementById('main');
+
+    main.innerHTML = `
+        <div class="channel-page">
+            <div class="artist-header">
+                ${playlist.thumbnail
+                    ? `<img src="${esc(playlist.thumbnail)}"
+                            style="border-radius:12px;width:280px;aspect-ratio:16/9;object-fit:cover" alt="">`
+                    : '<div class="img-placeholder" style="width:280px;aspect-ratio:16/9;border-radius:12px"></div>'}
+                <div class="artist-meta">
+                    <h1>${esc(playlist.title || 'YouTube Playlist')}</h1>
+                    <p>${videos.length} video${videos.length !== 1 ? 's' : ''}${playlist.uploader ? ' • ' + esc(playlist.uploader) : ''}</p>
+                    ${playlist.description
+                        ? `<p class="channel-description">${esc(playlist.description.slice(0, 200))}${playlist.description.length > 200 ? '…' : ''}</p>` : ''}
+                    <div class="artist-actions">
+                        <button class="btn-primary" id="dl-yt-playlist-all">
+                            ⬇ Download All (${videos.length})
+                        </button>
+                        <a href="${esc(url)}" target="_blank" rel="noopener noreferrer"
+                           class="btn-icon" style="text-decoration:none;display:inline-flex;align-items:center;gap:6px">
+                            ↗ Open on YouTube
+                        </a>
+                    </div>
+                </div>
+            </div>
+            <div class="section">
+                <h2 class="section-title">🎬 Videos</h2>
+                <div class="grid">${videos.map(v => renderChannelVideoCard(v)).join('')}</div>
+            </div>
+        </div>`;
+
+    const dlAll = document.getElementById('dl-yt-playlist-all');
+    if (dlAll) dlAll.onclick = () => downloadYouTubeBulk(videos, playlist.title || 'YouTube Playlist');
+
+    main.querySelectorAll('.yt-dl').forEach(btn => {
+        btn.onclick = (ev) => {
+            ev.stopPropagation();
+            downloadYouTube(btn.dataset.url, btn.dataset.title, btn.dataset.channel);
+        };
+    });
 
     Selection.render();
 }
@@ -1681,21 +1858,27 @@ function renderLibrary() {
     Selection.render();
 }
 
-async function loadPlaylist(playlistId) {
+async function loadPlaylist(playlistId, options = {}) {
+    const { fromSearch = false } = options;
     const main = document.getElementById('main');
-    main.innerHTML = `<div class="hero"><div class="spinner"></div></div>`;
+    main.innerHTML = `<div class="hero"><div class="spinner"></div><p>Loading playlist…</p></div>`;
     try {
         const data = await api(`/api/playlist/${playlistId}`);
         const { playlist, tracks } = data;
 
         main.innerHTML = `
-            <button class="btn-icon" id="playlist-back" style="margin:20px 32px 0">← Back to library</button>
+            <button class="btn-icon" id="playlist-back" style="margin:20px 32px 0">
+                ${fromSearch ? '← Back' : '← Back to library'}
+            </button>
             <div class="artist-header">
-                ${playlist.cover ? `<img src="${playlist.cover}" style="border-radius:12px" alt="">` : '<div class="img-placeholder" style="width:180px;height:180px"></div>'}
+                ${playlist.cover
+                    ? `<img src="${playlist.cover}" style="border-radius:12px" alt="">`
+                    : '<div class="img-placeholder" style="width:180px;height:180px"></div>'}
                 <div class="artist-meta">
                     <h1>${esc(playlist.name)}</h1>
                     <p>${esc(playlist.owner)} • ${playlist.total_tracks} tracks</p>
-                    ${playlist.description ? `<p class="channel-description">${esc(playlist.description.slice(0, 200))}</p>` : ''}
+                    ${playlist.description
+                        ? `<p class="channel-description">${esc(playlist.description.slice(0, 200))}</p>` : ''}
                     <div class="artist-actions">
                         <button class="btn-primary" id="dl-playlist-all">⬇ Download All</button>
                     </div>
@@ -1706,7 +1889,10 @@ async function loadPlaylist(playlistId) {
                 <div class="grid">${tracks.map(t => renderSearchTrackCard(t)).join('')}</div>
             </div>`;
 
-        document.getElementById('playlist-back').onclick = () => loadLibrary();
+        document.getElementById('playlist-back').onclick = () => {
+            if (fromSearch) setActiveTab('spotify');
+            else loadLibrary();
+        };
         document.getElementById('dl-playlist-all').onclick = () => {
             const items = tracks.map(t => ({ title: t.name, artist: t.artist_names }));
             downloadBulk(items, `${playlist.name} (${items.length})`);

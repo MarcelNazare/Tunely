@@ -1,10 +1,16 @@
 import os
+import re
+import io
+import hashlib
 import logging
+import requests
+from pathlib import Path
 from flask import (
     Flask, render_template, request, jsonify, redirect, url_for,
-    send_from_directory, abort,
+    send_from_directory, abort, send_file,
 )
 import mimetypes
+import yt_dlp
 from dotenv import load_dotenv
 from spotdl import Spotdl
 
@@ -48,6 +54,44 @@ downloader = DownloadManager(
 )
 
 
+# ============================================================
+# Cover extraction helpers
+# ============================================================
+_YT_URL_RE = re.compile(
+    r'(?:youtube\.com/(?:watch\?v=|shorts/|embed/)|youtu\.be/)([A-Za-z0-9_-]{11})'
+)
+
+
+def _yt_id_from_tags(audio):
+    """Scan every tag value for a YouTube URL and extract the 11-char video ID."""
+    if audio is None or not getattr(audio, 'tags', None):
+        return None
+    for tag in audio.tags.values():
+        try:
+            text = str(tag)
+        except Exception:
+            continue
+        m = _YT_URL_RE.search(text)
+        if m:
+            return m.group(1)
+    return None
+
+
+def _yt_id_from_filename(stem):
+    m = _YT_URL_RE.search(stem)
+    return m.group(1) if m else None
+
+
+def _cache_put(cache_dir: Path, key: str, data: bytes) -> Path:
+    cache_dir.mkdir(exist_ok=True)
+    f = cache_dir / f"{key}.jpg"
+    try:
+        f.write_bytes(data)
+    except Exception as e:
+        logger.debug(f"cover cache write failed: {e}")
+    return f
+
+
 # ---------------- Auth ----------------
 @app.route("/login")
 def login():
@@ -86,6 +130,129 @@ def me():
     except Exception as e:
         logger.warning(f"/api/me failed: {e}")
         return jsonify({"logged_in": False})
+
+
+# ---------------- Local cover art (multi-tier fallback) ----------------
+@app.route('/api/local/cover')
+def local_cover():
+    rel = request.args.get('path', '')
+    if not rel:
+        return '', 404
+
+    base = Path(DOWNLOAD_DIR).resolve()
+    target = (base / rel).resolve()
+    if not str(target).startswith(str(base)) or not target.is_file():
+        return '', 404
+
+    cache_dir = base / ".covers"
+    cache_key = hashlib.md5(rel.encode("utf-8")).hexdigest()
+    cache_file = cache_dir / f"{cache_key}.jpg"
+
+    # ---- 1) Cache hit ----
+    if cache_file.is_file() and cache_file.stat().st_size > 0:
+        return send_file(str(cache_file), mimetype='image/jpeg')
+
+    # ---- 2) Sidecar image next to the audio file ----
+    # Matches:  song.mp3  →  song.jpg / song.jpeg / song.png / song.webp
+    #           song.mp3  →  song.mp3.jpg (yt-dlp style)
+    for ext, mime in (('.jpg', 'image/jpeg'), ('.jpeg', 'image/jpeg'),
+                      ('.png', 'image/png'), ('.webp', 'image/webp')):
+        candidates = (target.with_suffix(ext),
+                      target.parent / (target.stem + ext))
+        for candidate in candidates:
+            if candidate.is_file() and candidate.stat().st_size > 0:
+                try:
+                    data = candidate.read_bytes()
+                    _cache_put(cache_dir, cache_key, data)
+                    return send_file(io.BytesIO(data), mimetype=mime)
+                except Exception:
+                    pass
+
+    # ---- 3) Embedded artwork (ID3 / MP4 / FLAC) ----
+    audio = None
+    try:
+        from mutagen import File as MutaFile
+        audio = MutaFile(target)
+    except Exception as e:
+        logger.debug(f"mutagen open failed for {rel}: {e}")
+
+    if audio and getattr(audio, 'tags', None):
+        # ID3 APIC frames
+        for tag in audio.tags.values():
+            if hasattr(tag, 'data'):
+                try:
+                    data = bytes(tag.data)
+                    if not data:
+                        continue
+                    mime = getattr(tag, 'mime', None) or 'image/jpeg'
+                    if not mime.startswith('image/'):
+                        mime = 'image/jpeg'
+                    _cache_put(cache_dir, cache_key, data)
+                    return send_file(io.BytesIO(data), mimetype=mime)
+                except Exception:
+                    continue
+
+        # MP4/M4A 'covr'
+        try:
+            covr = audio.tags.get('covr')
+            if covr:
+                cover = covr[0]
+                data = bytes(cover)
+                fmt = getattr(cover, 'imageformat', None)
+                mime = ('image/png'
+                        if fmt == getattr(cover, 'FORMAT_PNG', None)
+                        else 'image/jpeg')
+                _cache_put(cache_dir, cache_key, data)
+                return send_file(io.BytesIO(data), mimetype=mime)
+        except Exception:
+            pass
+
+        # FLAC pictures
+        try:
+            pictures = getattr(audio, 'pictures', None)
+            if pictures:
+                pic = pictures[0]
+                data = bytes(pic.data)
+                _cache_put(cache_dir, cache_key, data)
+                return send_file(
+                    io.BytesIO(data),
+                    mimetype=getattr(pic, 'mime', None) or 'image/jpeg',
+                )
+        except Exception:
+            pass
+
+    # ---- 4) Extract YouTube video ID from metadata tags → fetch thumbnail ----
+    vid = _yt_id_from_tags(audio) if audio else None
+    if not vid:
+        vid = _yt_id_from_filename(target.stem)
+
+    if vid:
+        url = f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg"
+        try:
+            r = requests.get(url, timeout=8)
+            if r.ok and len(r.content) > 1000:
+                _cache_put(cache_dir, cache_key, r.content)
+                return send_file(io.BytesIO(r.content), mimetype='image/jpeg')
+        except Exception as e:
+            logger.debug(f"YT thumb fetch failed for {vid}: {e}")
+
+    # ---- 5) YouTube search fallback by artist + title ----
+    if rel.startswith("YouTube/"):
+        try:
+            parts = rel.split('/')
+            artist = parts[1] if len(parts) > 2 else ''
+            title = target.stem
+            query = f"{artist} {title}".strip()
+            results = youtube.search(query, limit=1)
+            if results and results[0].get('thumbnail'):
+                r = requests.get(results[0]['thumbnail'], timeout=8)
+                if r.ok and len(r.content) > 1000:
+                    _cache_put(cache_dir, cache_key, r.content)
+                    return send_file(io.BytesIO(r.content), mimetype='image/jpeg')
+        except Exception as e:
+            logger.debug(f"YT search fallback failed for {rel}: {e}")
+
+    return '', 404
 
 
 # ---------------- Pages ----------------
@@ -254,6 +421,50 @@ def api_youtube_channel():
     except Exception as e:
         return jsonify({"error": str(e)}), 500
 
+@app.route("/api/youtube/playlist")
+def youtube_playlist():
+    url = request.args.get("url", "").strip()
+    if not url:
+        return jsonify({"error": "url required"}), 400
+    try:
+        with yt_dlp.YoutubeDL({
+            "quiet": True,
+            "no_warnings": True,
+            "extract_flat": True,
+            "skip_download": True,
+        }) as ydl:
+            info = ydl.extract_info(url, download=False)
+
+        if info is None:
+            return jsonify({"error": "Could not load playlist"}), 404
+
+        playlist = {
+            "title":       info.get("title", "YouTube Playlist"),
+            "uploader":    info.get("uploader", ""),
+            "thumbnail":   info.get("thumbnail", ""),
+            "description": info.get("description", ""),
+        }
+        videos = []
+        for e in (info.get("entries") or []):
+            if not e:
+                continue
+            vid = e.get("id")
+            if not vid:
+                continue
+            videos.append({
+                "id":        vid,
+                "title":     e.get("title", ""),
+                "channel":   e.get("uploader") or e.get("channel") or info.get("uploader", ""),
+                "duration":  e.get("duration") or 0,
+                "thumbnail": e.get("thumbnail") or f"https://i.ytimg.com/vi/{vid}/hqdefault.jpg",
+                "url":       f"https://www.youtube.com/watch?v={vid}",
+            })
+        return jsonify({"playlist": playlist, "videos": videos, "has_more": False})
+    except Exception as e:
+        logger.error(f"/api/youtube/playlist failed: {e}")
+        return jsonify({"error": str(e)}), 500
+
+
 @app.route("/api/play/youtube/<video_id>")
 def api_play_youtube(video_id):
     try:
@@ -273,11 +484,6 @@ def api_play_youtube(video_id):
 
 @app.route("/api/play/spotify")
 def api_play_spotify():
-    """
-    Resolve a Spotify track to its YouTube equivalent and stream from there.
-    Spotify's Web Playback SDK is Premium-only and requires a persistent
-    device registration — streaming via YouTube is the pragmatic route.
-    """
     query = request.args.get("q", "").strip()
     if not query:
         return jsonify({"error": "q required"}), 400
@@ -472,6 +678,8 @@ def api_stats():
     if os.path.isdir(DOWNLOAD_DIR):
         for root, _, files in os.walk(DOWNLOAD_DIR):
             for f in files:
+                if os.path.basename(root) == ".covers":
+                    continue
                 try:
                     size += os.path.getsize(os.path.join(root, f))
                 except OSError:
@@ -484,18 +692,21 @@ def api_stats():
         "storage_bytes": size,
     })
 
+
 # ---------------- Local Files & Library ----------------
 
 AUDIO_EXTENSIONS = {".mp3", ".m4a", ".flac", ".opus", ".wav", ".ogg"}
 
 
 def _scan_local_tracks():
-    """Walk DOWNLOAD_DIR and return structured metadata for every audio file."""
     if not os.path.isdir(DOWNLOAD_DIR):
         return []
 
     tracks = []
     for root, _, files in os.walk(DOWNLOAD_DIR):
+        # Skip cover cache folder
+        if os.path.basename(root) == ".covers":
+            continue
         for f in files:
             if os.path.splitext(f)[1].lower() not in AUDIO_EXTENSIONS:
                 continue
@@ -515,7 +726,6 @@ def _scan_local_tracks():
                 artist = parts[0]
                 album = parts[1] if len(parts) > 2 else None
                 raw_title = os.path.splitext(parts[-1])[0]
-                # Strip leading "01. " from track number
                 if ". " in raw_title and raw_title.split(". ")[0].isdigit():
                     track_num = int(raw_title.split(". ")[0])
                     raw_title = ". ".join(raw_title.split(". ")[1:])
@@ -564,7 +774,6 @@ def api_local_tracks():
 
 @app.route("/files/<path:filepath>")
 def serve_file(filepath):
-    """Serve a downloaded file. Prevents path traversal. Supports range requests."""
     base = os.path.realpath(DOWNLOAD_DIR)
     safe = os.path.realpath(os.path.join(base, filepath))
     if not (safe == base or safe.startswith(base + os.sep)):
@@ -574,7 +783,7 @@ def serve_file(filepath):
     return send_from_directory(
         DOWNLOAD_DIR, filepath,
         mimetype=mimetypes.guess_type(filepath)[0] or "audio/mpeg",
-        conditional=True,   # enables HTTP range requests (needed for seeking)
+        conditional=True,
     )
 
 
@@ -593,16 +802,13 @@ def api_local_track_delete():
 
     try:
         os.remove(safe)
-        # Clean up empty parent dirs
         parent = os.path.dirname(safe)
         while parent != base and os.path.isdir(parent) and not os.listdir(parent):
             os.rmdir(parent)
             parent = os.path.dirname(parent)
         return jsonify({"deleted": True})
     except Exception as e:
-        return jsonify({"error": str(e)}), 500    
-
-
+        return jsonify({"error": str(e)}), 500
 
 
 if __name__ == "__main__":
