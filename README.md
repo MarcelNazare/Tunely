@@ -726,7 +726,6 @@ This project is licensed under the MIT License — see the [LICENSE](LICENSE) fi
   <br>
   <sub>If Tunely saved you some time, consider starring the repo ⭐</sub>
 </p>
-```
 
 ---
 
